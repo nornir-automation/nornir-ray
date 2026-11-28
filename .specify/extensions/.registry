@@ -1,0 +1,77 @@
+{
+  "schema_version": "1.0",
+  "extensions": {
+    "git": {
+      "version": "1.0.9",
+      "source": "local",
+      "manifest_hash": "sha256:b0875c95d7f683fe9c28561c5e106ead552d9f26c50e8ce8d54d9d176a1226c9",
+      "enabled": true,
+      "priority": 10,
+      "registered_commands": {
+        "claude": [
+          "speckit.git.feature",
+          "speckit.git.validate",
+          "speckit.git.remote",
+          "speckit.git.initialize",
+          "speckit.git.commit"
+        ]
+      },
+      "registered_skills": [],
+      "installed_at": "2026-11-28T09:55:02.204717+00:00"
+    },
+    "opsmill": {
+      "version": "1.5.1",
+      "source": "local",
+      "manifest_hash": "sha256:11deef701887686c51478d45922cfa1e3efd7d757ddab7342b4b18b08fa8ac94",
+      "enabled": true,
+      "priority": 10,
+      "registered_commands": {
+        "claude": [
+          "speckit.opsmill.extract",
+          "speckit.opsmill.retrospect",
+          "speckit.opsmill.summary",
+          "speckit.opsmill.qa",
+          "speckit.opsmill.auto",
+          "speckit.opsmill.prep",
+          "speckit.opsmill.prep-critique",
+          "speckit.opsmill.prep-align",
+          "speckit.opsmill.prep-realign",
+          "speckit.opsmill.implement-chunk",
+          "speckit.opsmill.implement-review",
+          "speckit.opsmill.implement-report",
+          "speckit.opsmill.implement"
+        ]
+      },
+      "registered_skills": [],
+      "installed_at": "2026-11-28T09:55:15.677379+00:00"
+    },
+    "critique": {
+      "version": "1.0.0",
+      "source": "local",
+      "manifest_hash": "sha256:0b63a1835415df730cbd487c90c1252b294980176c10c14a3fa9c31a7cb882e0",
+      "enabled": true,
+      "priority": 10,
+      "registered_commands": {
+        "claude": [
+          "speckit.critique.run"
+        ]
+      },
+      "registered_skills": [],
+      "installed_at": "2026-11-28T09:55:25.187900+00:00"
+    },
+    "checkpoint": {
+      "version": "1.0.0",
+      "source": "local",
+      "manifest_hash": "sha256:f1f8587fcfee109d13e5fd2837df498439695218b32d00083f6e98095fca64c0",
+      "enabled": true,
+      "priority": 10,
+      "registered_commands": {
+        "claude": [
+          "speckit.checkpoint.commit"
+        ]
+      },
+      "registered_skills": [],
+      "installed_at": "2026-11-28T09:55:25.474231+00:00"
+    }
+  }
+}
