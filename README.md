@@ -13,7 +13,7 @@ specifications under `specs/` before any runner code lands. It targets Nornir 3.
 uv sync
 uv run pytest
 uv run ruff check && uv run ruff format --check
-uv run mypy
+uv run ty check
 ```
 
 See `AGENTS.md` for the repository layout and the specification workflow.

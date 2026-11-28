@@ -20,7 +20,7 @@ each host's task on a Ray cluster instead of a local thread pool.
 uv sync                                    # install the package and dev tools
 uv run pytest                              # run the tests
 uv run ruff check && uv run ruff format --check
-uv run mypy                                # strict type checking on src/ and tests/
+uv run ty check                            # type checking on src/ and tests/
 ```
 
 ## Repository layout
@@ -61,6 +61,6 @@ Every spec and plan is checked against `.specify/memory/constitution.md`.
 
 ## Conventions
 
-- Python 3.10 and later. Ruff with a 120-character line length. Mypy in strict mode.
+- Python 3.10 and later. Ruff with a 120-character line length. Type checking with ty.
 - Write the failing test first, then the code.
 - Record decisions that outlive a feature as ADRs in `dev/adr/`.
