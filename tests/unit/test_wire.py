@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from nornir.core.configuration import Config
 from nornir.core.exceptions import ConnectionModeMismatchError
 from nornir.core.inventory import Host
-from nornir.core.task import Result
+from nornir.core.task import MultiResult, Result
 from ray import cloudpickle
 
 from nornir_ray import RemoteTaskError, RunLocation
@@ -19,12 +19,15 @@ from nornir_ray.wire import (
     OperationCall,
     TaskCall,
     WireFinal,
+    WireMultiResult,
     WirePartial,
     WireResult,
     WireSubtaskCompleted,
     WireSubtaskStarted,
     from_portable,
+    rebuild_results,
     to_portable,
+    wire_results,
 )
 
 
@@ -200,3 +203,52 @@ def test_failed_wire_result_carries_a_portable_exception() -> None:
     assert rebuilt.failed is True
     assert isinstance(rebuilt.exception, RemoteTaskError)
     assert rebuilt.exception.host == "r1"
+
+
+def test_wire_result_keeps_stdout_stderr_and_extra_attributes() -> None:
+    host = Host(name="r1")
+    original = Result(host=host, result="out", extra="x", count=3)
+    original.name = "my_task"
+    original.stdout = "printed"
+    original.stderr = "warned"
+    rebuilt = _round_trip(WireResult.from_result(original, "r1")).to_result(host)
+    assert rebuilt.stdout == "printed"
+    assert rebuilt.stderr == "warned"
+    assert rebuilt.extra == "x"
+    assert rebuilt.count == 3
+
+
+def test_wire_partial_keeps_the_name_of_the_task_that_reported_it() -> None:
+    partial = WirePartial(result="step", progress=None, name="sub")
+    assert _round_trip(partial).name == "sub"
+    assert WirePartial(result="step", progress=None).name is None
+
+
+def _multi(name: str, *results: Result | MultiResult) -> MultiResult:
+    multi = MultiResult(name)
+    multi.extend(cast("tuple[Result, ...]", results))
+    return multi
+
+
+def _named(host: Host, name: str, value: Any) -> Result:
+    result = Result(host=host, result=value)
+    result.name = name
+    return result
+
+
+def test_results_with_a_nested_multi_result_round_trip() -> None:
+    host = Host(name="r1")
+    inner = _multi("inner", _named(host, "inner", "in"), _named(host, "sub-0", 0), _named(host, "sub-1", 1))
+    outer = _multi("outer", _named(host, "outer", "out"), inner, _named(host, "last", "l"))
+
+    entries = _round_trip(wire_results(outer, "r1"))
+    assert isinstance(entries[1], WireMultiResult)
+    rebuilt = rebuild_results(entries, host, "outer")
+
+    assert isinstance(rebuilt, MultiResult)
+    assert rebuilt.name == "outer"
+    assert [type(item) for item in rebuilt] == [Result, MultiResult, Result]
+    nested = cast("MultiResult", rebuilt[1])
+    assert [item.result for item in nested] == ["in", 0, 1]
+    assert nested.name == "inner"
+    assert all(result.host is host for result in (rebuilt[0], rebuilt[2], *nested))

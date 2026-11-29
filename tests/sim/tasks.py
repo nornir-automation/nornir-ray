@@ -216,3 +216,18 @@ async def araise_unpicklable(task: Task) -> Result:
     await asyncio.sleep(0)
     msg = f"cannot pickle me on {task.host.name}"
     raise UnpicklableError(msg)
+
+
+# Nested subtasks.
+
+
+def nested_subtasks(task: Task) -> Result:
+    """Run `with_subtasks` as a subtask, so the host's results hold a nested `MultiResult`."""
+    task.run(with_subtasks, name="inner")
+    return Result(host=task.host, result="outer")
+
+
+async def anested_subtasks(task: Task) -> Result:
+    """Async `nested_subtasks`."""
+    await task.arun(awith_subtasks, name="inner")
+    return Result(host=task.host, result="outer")

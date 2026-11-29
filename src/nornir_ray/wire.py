@@ -19,7 +19,7 @@ from typing import Any
 
 from nornir.core.configuration import Config
 from nornir.core.inventory import Host
-from nornir.core.task import Result
+from nornir.core.task import MultiResult, Result
 from ray import cloudpickle
 
 from nornir_ray.errors import RemoteTaskError
@@ -158,9 +158,19 @@ def from_portable(portable: PortableException | None) -> BaseException | None:
 # Results and events
 
 
+#: `Result` attributes that `WireResult` carries in its own fields; any other attribute is extra.
+_RESULT_FIELDS = frozenset(
+    {"name", "result", "host", "changed", "diff", "failed", "exception", "severity_level", "stdout", "stderr"}
+)
+
+
 @dataclass(frozen=True)
 class WireResult:
-    """A Nornir `Result` without its host, with its exception in portable form."""
+    """A Nornir `Result` without its host, with its exception in portable form.
+
+    `extra` holds the attributes a task set on the result through `Result(**kwargs)` or
+    afterwards, such as `Result(host, result=..., session_id=3)`.
+    """
 
     name: str | None
     result: Any
@@ -169,6 +179,9 @@ class WireResult:
     failed: bool
     exception: PortableException | None
     severity_level: int
+    stdout: str | None = None
+    stderr: str | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_result(cls, result: Result, host: str) -> WireResult:
@@ -180,6 +193,9 @@ class WireResult:
             failed=result.failed,
             exception=to_portable(result.exception, host),
             severity_level=result.severity_level,
+            stdout=result.stdout,
+            stderr=result.stderr,
+            extra={key: value for key, value in vars(result).items() if key not in _RESULT_FIELDS},
         )
 
     def to_result(self, host: Host) -> Result:
@@ -191,17 +207,57 @@ class WireResult:
             failed=self.failed,
             exception=from_portable(self.exception),
             severity_level=self.severity_level,
+            **self.extra,
         )
         result.name = self.name
+        result.stdout = self.stdout
+        result.stderr = self.stderr
         return result
 
 
 @dataclass(frozen=True)
+class WireMultiResult:
+    """A `MultiResult` nested in another one: the results of a subtask that ran subtasks."""
+
+    name: str
+    results: list[WireEntry]
+
+
+#: One entry of a host's results: a result, or the nested results of a subtask.
+WireEntry = WireResult | WireMultiResult
+
+
+def wire_results(results: MultiResult, host: str) -> list[WireEntry]:
+    """Return `results` in wire form, keeping nested `MultiResult`s nested."""
+    return [
+        WireMultiResult(item.name, wire_results(item, host))
+        if isinstance(item, MultiResult)
+        else WireResult.from_result(item, host)
+        for item in results
+    ]
+
+
+def rebuild_results(entries: list[WireEntry], host: Host, name: str) -> MultiResult:
+    """Return the `MultiResult` named `name` that `wire_results` sent, with `host` on each result."""
+    results = MultiResult(name)
+    for entry in entries:
+        if isinstance(entry, WireMultiResult):
+            results.append(rebuild_results(entry.results, host, entry.name))  # ty: ignore[invalid-argument-type]
+        else:
+            results.append(entry.to_result(host))
+    return results
+
+
+@dataclass(frozen=True)
 class WirePartial:
-    """A partial result reported by the task; the driver yields it as a `PartialResult`."""
+    """A partial result reported by the task or a subtask; the driver yields it as a `PartialResult`.
+
+    `name` is the name of the task or subtask that reported it.
+    """
 
     result: Any
     progress: Any
+    name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -218,14 +274,14 @@ class WireSubtaskCompleted:
     """A subtask completed on the worker; the driver calls `subtask_instance_completed`."""
 
     name: str
-    results: list[WireResult]
+    results: list[WireEntry]
 
 
 @dataclass(frozen=True)
 class WireFinal:
     """The last event of a call: the top result followed by the subtask results, and where it ran."""
 
-    results: list[WireResult]
+    results: list[WireEntry]
     location: RunLocation
 
 
