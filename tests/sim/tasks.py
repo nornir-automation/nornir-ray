@@ -282,3 +282,61 @@ async def anested_subtasks(task: Task) -> Result:
     """Async `nested_subtasks`."""
     await task.arun(awith_subtasks, name="inner")
     return Result(host=task.host, result="outer")
+
+
+# Cancellation and deadlines.
+
+
+def _mark(marker_dir: str, host: str) -> None:
+    path = Path(marker_dir) / host
+    partial = path.with_suffix(".tmp")
+    partial.write_text(str(os.getpid()))
+    partial.replace(path)
+
+
+def subtasks_then_wait(
+    task: Task, marker_dir: str, count: int = 2, seconds: float = 30.0, interval: float = 0.02
+) -> Result:
+    """Open the host's `sim` session, run `count` subtasks, write `<marker_dir>/<host>`, then wait.
+
+    The wait lasts `seconds` and calls `task.checkpoint()` every `interval`, so a cancelled run
+    stops it at the next checkpoint. A test reads the marker files to cancel once every host
+    has completed its subtasks.
+    """
+    get_session(task)
+    for index in range(count):
+        task.run(return_value, name=f"sub-{index}", value=index)
+    _mark(marker_dir, task.host.name)
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        time.sleep(interval)
+        task.checkpoint()
+    return Result(host=task.host, result="not cancelled")
+
+
+async def asubtasks_then_wait(task: Task, marker_dir: str, count: int = 2, seconds: float = 30.0) -> Result:
+    """Async `subtasks_then_wait`: the wait is one `asyncio.sleep`, with no checkpoint."""
+    await aget_session(task)
+    for index in range(count):
+        await task.arun(areturn_value, name=f"sub-{index}", value=index)
+    _mark(marker_dir, task.host.name)
+    await asyncio.sleep(seconds)
+    return Result(host=task.host, result="not cancelled")
+
+
+def session_then_block(task: Task, block_hosts: Collection[str] = (), seconds: float = 10.0) -> Result:
+    """Open or reuse the host's `sim` session; on `block_hosts`, then block `seconds` with no checkpoint."""
+    session = get_session(task)
+    if task.host.name in block_hosts:
+        time.sleep(seconds)
+        return Result(host=task.host, result="late", session_id=session.session_id)
+    return Result(host=task.host, result="on time", session_id=session.session_id)
+
+
+async def asession_then_block(task: Task, block_hosts: Collection[str] = (), seconds: float = 10.0) -> Result:
+    """Async `session_then_block`, with the `sim_async` session and `asyncio.sleep`."""
+    session = await aget_session(task)
+    if task.host.name in block_hosts:
+        await asyncio.sleep(seconds)
+        return Result(host=task.host, result="late", session_id=session.session_id)
+    return Result(host=task.host, result="on time", session_id=session.session_id)

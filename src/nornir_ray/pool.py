@@ -4,12 +4,17 @@ Slots are filled only at the start of a run (`fill`). A worker that does not sta
 `worker_start_timeout` leaves its slot empty for that run; the next run tries again. Slots of
 nodes that left the cluster are dropped. Nothing is retried or restarted during a run
 (FR-016, data-model.md "States").
+
+At the start of each run, a worker whose abandoned calls still running are more than
+`max_abandoned_calls` is retired (killed, and its slot filled again), unless a run in progress
+in this process uses it: such a worker is retired at a later run (FR-019, research R7).
 """
 
 from __future__ import annotations
 
 import logging
 import threading
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -18,9 +23,13 @@ import ray
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 
 from nornir_ray.assignment import assign
-from nornir_ray.worker import TaskWorker
+from nornir_ray.worker import TaskWorker, WorkerStatus
 
 logger = logging.getLogger(__name__)
+
+#: Seconds to wait for the workers' `status()` at the start of a run, and for a retired
+#: worker to close its sessions.
+STATUS_TIMEOUT = 5.0
 
 
 def worker_id(node_id: str, slot: int) -> str:
@@ -59,6 +68,10 @@ class WorkerPool:
         self._workers: dict[str, Any] = {}
         # Runners that share the pool may start runs from several threads at once.
         self._lock = threading.RLock()
+        # Runs in progress that use each worker, by worker identity. Its own lock: a run that
+        # ends must not wait while another run fills the pool.
+        self._leases: Counter[str] = Counter()
+        self._leases_lock = threading.Lock()
 
     @property
     def worker_ids(self) -> tuple[str, ...]:
@@ -81,6 +94,7 @@ class WorkerPool:
             self._fill(node_ids)
 
     def _fill(self, node_ids: Iterable[str]) -> None:
+        self._retire()
         nodes = set(node_ids)
         for identity in [identity for identity in self._workers if identity.rsplit("/", 1)[0] not in nodes]:
             logger.info("Worker %s: its node left the cluster, slot dropped", identity)
@@ -127,14 +141,73 @@ class WorkerPool:
             scheduling_strategy=NodeAffinitySchedulingStrategy(node_id, soft=False),
         ).remote(identity, self.settings.hosts_per_worker, self.settings.max_abandoned_calls)
 
-    def place(self, host_names: Iterable[str]) -> Placement:
-        """Return the worker of each host, by rendezvous hashing over the live workers."""
+    def _retire(self) -> None:
+        """Kill each worker with too many abandoned calls still running, unless a run in progress uses it.
+
+        Its slot is then empty, so `_fill` starts a new worker in it. A worker that does not
+        answer `status()` in time is kept.
+        """
+        with self._leases_lock:
+            idle = {identity: handle for identity, handle in self._workers.items() if not self._leases[identity]}
+        for identity, status in self._statuses(idle).items():
+            if status.abandoned_running <= self.settings.max_abandoned_calls:
+                continue
+            handle = self._workers.pop(identity)
+            logger.warning(
+                "Worker %s has %d abandoned calls still running (limit %d); replacing it",
+                identity,
+                status.abandoned_running,
+                self.settings.max_abandoned_calls,
+            )
+            try:
+                ray.wait([handle.close.remote()], timeout=STATUS_TIMEOUT)
+            except Exception:  # the sessions of a worker being replaced may fail to close
+                logger.debug("Worker %s: closing its sessions failed", identity, exc_info=True)
+            self._kill(handle)
+
+    @staticmethod
+    def _statuses(workers: dict[str, Any]) -> dict[str, WorkerStatus]:
+        """Return the `status()` of each worker in `workers` that answers within `STATUS_TIMEOUT`."""
+        if not workers:
+            return {}
+        refs = {handle.status.remote(): identity for identity, handle in workers.items()}
+        ready, _ = ray.wait(list(refs), num_returns=len(refs), timeout=STATUS_TIMEOUT)
+        statuses: dict[str, WorkerStatus] = {}
+        for ref in ready:
+            try:
+                statuses[refs[ref]] = ray.get(ref)
+            except Exception:  # a dead worker: its calls report its death
+                logger.debug("Worker %s did not report its status", refs[ref], exc_info=True)
+        return statuses
+
+    def statuses(self) -> dict[str, WorkerStatus]:
+        """Return the `status()` of each live worker that answers within `STATUS_TIMEOUT`, by identity."""
         with self._lock:
-            return Placement(
+            workers = dict(self._workers)
+        return self._statuses(workers)
+
+    def place(self, host_names: Iterable[str]) -> Placement:
+        """Return the worker of each host, by rendezvous hashing over the live workers.
+
+        Every worker of the placement is leased to the run until `release(placement)`, so it
+        is not retired while the run is in progress.
+        """
+        with self._lock:
+            placement = Placement(
                 workers=dict(self._workers),
                 assignment=assign(host_names, self._workers),
                 total_slots=self.total_slots,
             )
+            with self._leases_lock:
+                self._leases.update(placement.workers.keys())
+            return placement
+
+    def release(self, placement: Placement) -> None:
+        """End the lease that `place` took for the run of `placement`."""
+        with self._leases_lock:
+            self._leases.subtract(placement.workers.keys())
+            for identity in [identity for identity, count in self._leases.items() if count <= 0]:
+                del self._leases[identity]
 
     def mark_dead(self, identity: str, handle: Any) -> None:
         """Empty the slot of the worker `handle`, which died during a call.

@@ -125,11 +125,14 @@ class RayRunner:
         dispatcher = self._start_run(task, hosts)
         remote = RemoteTask(task, dispatcher)
         try:
+            run.add_cancel_callback(dispatcher.cancel)
             yield from ThreadedRunner(num_workers=dispatcher.placement.total_slots).execute(remote, hosts, run)
         except BaseException:
             # Interrupted (Ctrl-C, exit) or failed outside the hosts: release the relay threads.
             dispatcher.stop()
             raise
+        finally:
+            dispatcher.finish()
 
     async def arun(self, task: Task, hosts: list[Host]) -> AggregatedResult:
         """Run the async `task` for each host on the Ray workers and return the results by host name."""
@@ -148,10 +151,13 @@ class RayRunner:
         dispatcher = await asyncio.to_thread(self._start_run, task, hosts)
         remote = RemoteTask(task, dispatcher)
         try:
+            run.add_cancel_callback(dispatcher.cancel)
             await AsyncioRunner(num_workers=dispatcher.placement.total_slots).aexecute(remote, hosts, run)
         except BaseException:
             dispatcher.stop()
             raise
+        finally:
+            dispatcher.finish()
 
     def _start_run(self, task: Task, hosts: list[Host]) -> RunDispatcher:
         """Check the task can be sent, connect at the first run, fill the pool and place the hosts.
@@ -184,7 +190,7 @@ class RayRunner:
             if not pool.worker_ids:
                 raise NoWorkerNodeError(settings.role, settings.address)
             placement = pool.place(host.name for host in hosts)
-        return RunDispatcher(placement, settings.site_key, pool.mark_dead)
+        return RunDispatcher(placement, settings.site_key, pool.mark_dead, pool.release)
 
     @staticmethod
     def _configured_options(task: Task) -> dict[str, Any]:

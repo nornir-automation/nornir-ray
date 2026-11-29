@@ -11,12 +11,19 @@ the `hosts_per_worker` places. For an Operation, the worker runs the task of its
 `OperationRegistry`, which holds the tasks registered through entry points (research R2).
 Methods of the `control` concurrency group run on their own event loop, so they answer while
 `run` calls are busy.
+
+`cancel` stops a call the way the built-in runners stop a host: a sync task at its next
+checkpoint, an async task at the call it awaits; the call still ends with its `WireFinal`
+(research R6). `abandon` gives up a sync call whose host passed its deadline on the driver:
+its stream ends without a `WireFinal`, its host's slot is dropped so the next call opens new
+sessions, and its thread is counted in `abandoned_running` until it returns (research R7).
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import traceback
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -58,6 +65,9 @@ CONTROL = "control"
 CONTROL_CONCURRENCY = 16
 
 
+Emit = Callable[[WireEvent], None]
+
+
 @dataclass(frozen=True)
 class WorkerStatus:
     """What `ready()` and `status()` report about a worker."""
@@ -80,14 +90,92 @@ class HostSlot:
 
 @dataclass
 class ActiveCall:
-    """A call in progress on the worker."""
+    """A call in progress on the worker, from the moment `run` receives it until its stream ends.
+
+    `cancel` and `abandon` come from the `control` event loop, while the call runs on the main
+    event loop and, for a sync call, on a worker thread; `lock` orders their changes.
+    """
 
     call_id: str
     host: str
-    run: RunContext
+    loop: asyncio.AbstractEventLoop
+    asynchronous: bool
+    run: RunContext | None = None
+    slot: HostSlot | None = None
+    events: asyncio.Queue[WireEvent | None] | None = None
+    job: asyncio.Future[None] | None = None
+    cancelled: bool = False
+    abandoned: bool = False
+    #: The sync call's thread is running the task and the call was abandoned: it counts in
+    #: `abandoned_running` until the thread returns.
+    counted: bool = False
+    started: bool = False
+    finished: bool = False
+    lock: threading.Lock = field(default_factory=threading.Lock)
 
+    def attach(self, run: RunContext, slot: HostSlot, events: asyncio.Queue[WireEvent | None]) -> None:
+        """Keep the call's local run, slot and event queue; cancel the run at once if the call was cancelled."""
+        with self.lock:
+            self.run, self.slot, self.events = run, slot, events
+            cancelled = self.cancelled
+        if cancelled:
+            run.cancel()
 
-Emit = Callable[[WireEvent], None]
+    def start(self) -> None:
+        """Record that the call's thread or asyncio task started the task."""
+        with self.lock:
+            self.started = True
+
+    def cancel(self) -> None:
+        """Cancel the call's local run, and its asyncio task for an async call."""
+        with self.lock:
+            self.cancelled = True
+            run, job = self.run, self.job
+        if run is not None:
+            # First the run, so the interrupted task records the cancellation (Nornir's `astart`
+            # reads it when the asyncio task is cancelled).
+            run.cancel()
+        if job is not None:
+            self.loop.call_soon_threadsafe(job.cancel)
+
+    def abandon(self) -> bool:
+        """Mark the call abandoned, cancel its local run and end its stream without a `WireFinal`.
+
+        Returns:
+            Whether the call's thread is still running the task, so it now counts as abandoned.
+
+        """
+        with self.lock:
+            if self.abandoned or self.finished:
+                return False
+            self.abandoned = self.cancelled = True
+            self.counted = self.started and not self.asynchronous
+            run, events = self.run, self.events
+        if run is not None:
+            run.cancel()
+        if events is not None:
+            self.loop.call_soon_threadsafe(events.put_nowait, None)
+        return self.counted
+
+    def finish(self) -> bool:
+        """Record that the call's thread returned.
+
+        Returns:
+            Whether the call counted as abandoned: its output is discarded.
+
+        """
+        with self.lock:
+            self.finished = True
+            return self.counted
+
+    def emit_to(self, events: asyncio.Queue[WireEvent | None]) -> Emit:
+        """Return the function that sends the call's events to `events` from any thread, until it is abandoned."""
+
+        def emit(event: WireEvent) -> None:
+            if not self.abandoned:
+                self.loop.call_soon_threadsafe(events.put_nowait, event)
+
+        return emit
 
 
 class _EventForwarder:
@@ -221,6 +309,7 @@ class TaskWorker:
         self._hosts: dict[str, HostSlot] = {}
         self._calls: dict[str, ActiveCall] = {}
         self._abandoned_running = 0
+        self._abandoned_lock = threading.Lock()
         _register_connection_plugins()
 
     def _status(self) -> WorkerStatus:
@@ -248,23 +337,67 @@ class TaskWorker:
         Sync and async calls share the `hosts_per_worker` places. A task failure is reported
         in the `WireFinal`; `run` itself does not raise for it. An Operation whose task the
         worker does not have ends with a `WireFinal` holding `OperationTaskNotOnWorkerError`.
+        An abandoned call ends without a `WireFinal`.
         """
-        async with self._admission:
-            slot = self._slot(call)
-            async with slot.lock:
-                await self._refresh(slot, call)
-                location = self._location(call)
-                fn = _task_function(call)
-                if isinstance(fn, OperationTaskNotOnWorkerError):
-                    yield WireFinal(wire_results(_failed_results(call, fn, str(fn)), call.host.name), location)
-                    return
-                events = (
-                    self._run_async(call, slot, fn, location)
-                    if call.asynchronous
-                    else self._run_sync(call, slot, fn, location)
-                )
-                async for event in events:
-                    yield event
+        active = ActiveCall(call.call_id, call.host.name, asyncio.get_running_loop(), call.asynchronous)
+        self._calls[call.call_id] = active
+        try:
+            async with self._admission:
+                slot = self._slot(call)
+                async with slot.lock:
+                    if active.abandoned:
+                        return
+                    await self._refresh(slot, call)
+                    location = self._location(call)
+                    fn = _task_function(call)
+                    if isinstance(fn, OperationTaskNotOnWorkerError):
+                        yield WireFinal(wire_results(_failed_results(call, fn, str(fn)), call.host.name), location)
+                        return
+                    events = (
+                        self._run_async(call, active, slot, fn, location)
+                        if call.asynchronous
+                        else self._run_sync(call, active, slot, fn, location)
+                    )
+                    async for event in events:
+                        yield event
+        finally:
+            self._calls.pop(call.call_id, None)
+
+    @ray.method(concurrency_group=CONTROL)
+    async def cancel(self, call_id: str) -> None:
+        """Cancel the call `call_id`: a sync task stops at its next checkpoint, an async task at the call it awaits.
+
+        The call still ends with its `WireFinal`. An unknown or finished `call_id` has no effect.
+        """
+        active = self._calls.get(call_id)
+        if active is not None:
+            active.cancel()
+
+    @ray.method(concurrency_group=CONTROL)
+    async def abandon(self, call_id: str) -> None:
+        """Give up the sync call `call_id`, whose host passed its deadline on the driver (research R7).
+
+        Cancels the call's local run, ends its stream without a `WireFinal` and discards what it
+        produces later. When its thread still runs the task, drops the host's slot, so the next
+        call of the host opens new sessions, and counts the call in `abandoned_running` until the
+        thread returns; the thread then closes that old host's sessions. An unknown or finished
+        `call_id` has no effect.
+        """
+        active = self._calls.get(call_id)
+        if active is None or not active.abandon():
+            return
+        with self._abandoned_lock:
+            self._abandoned_running += 1
+        slot = active.slot
+        if slot is not None and self._hosts.get(active.host) is slot:
+            del self._hosts[active.host]
+        logger.info("Host %r: call %s abandoned after its deadline; its slot is dropped", active.host, call_id)
+
+    def _abandoned_call_returned(self, host: Host, loop: asyncio.AbstractEventLoop) -> None:
+        """Stop counting an abandoned call whose thread returned, then close its old host's sessions."""
+        with self._abandoned_lock:
+            self._abandoned_running -= 1
+        asyncio.run_coroutine_threadsafe(self._close_sessions(host), loop)
 
     def _slot(self, call: TaskCall) -> HostSlot:
         """Return the host's slot, created from the call's host the first time."""
@@ -326,72 +459,70 @@ class TaskWorker:
         )
         return task, RunContext(task, [host])
 
-    async def _stream(
-        self, call: TaskCall, run: RunContext, events: asyncio.Queue[WireEvent]
-    ) -> AsyncIterator[WireEvent]:
-        """Yield the events of `call` until its `WireFinal`, keeping the call listed as active."""
-        self._calls[call.call_id] = ActiveCall(call.call_id, call.host.name, run)
-        try:
-            while True:
-                event = await events.get()
-                yield event
-                if isinstance(event, WireFinal):
-                    return
-        finally:
-            self._calls.pop(call.call_id, None)
+    @staticmethod
+    async def _stream(events: asyncio.Queue[WireEvent | None]) -> AsyncIterator[WireEvent]:
+        """Yield the events of a call until its `WireFinal`, or until the call is abandoned (`None`)."""
+        while True:
+            event = await events.get()
+            if event is None:
+                return
+            yield event
+            if isinstance(event, WireFinal):
+                return
 
     async def _run_sync(
-        self, call: TaskCall, slot: HostSlot, fn: Callable[..., Any], location: RunLocation
+        self, call: TaskCall, active: ActiveCall, slot: HostSlot, fn: Callable[..., Any], location: RunLocation
     ) -> AsyncIterator[WireEvent]:
         """Run a sync call on one of the worker's threads."""
         loop = asyncio.get_running_loop()
-        events: asyncio.Queue[WireEvent] = asyncio.Queue()
-
-        def emit(event: WireEvent) -> None:
-            loop.call_soon_threadsafe(events.put_nowait, event)
-
+        events: asyncio.Queue[WireEvent | None] = asyncio.Queue()
+        emit = active.emit_to(events)
         task, run = self._prepare(call, slot, fn, emit)
         host = slot.host
+        active.attach(run, slot, events)
 
         def work() -> None:
+            active.start()
             try:
                 results = run.start_host(task.copy(), host)
             except BaseException as error:
                 results = _failed_results(call, error, traceback.format_exc())
+            if active.finish():
+                self._abandoned_call_returned(host, loop)
+                return
             emit(WireFinal(wire_results(results, host.name), location))
 
-        stream = self._stream(call, run, events)
         self._executor.submit(work)
-        async for event in stream:
+        async for event in self._stream(events):
             yield event
 
     async def _run_async(
-        self, call: TaskCall, slot: HostSlot, fn: Callable[..., Any], location: RunLocation
+        self, call: TaskCall, active: ActiveCall, slot: HostSlot, fn: Callable[..., Any], location: RunLocation
     ) -> AsyncIterator[WireEvent]:
         """Run an async call on the worker's event loop."""
-        loop = asyncio.get_running_loop()
-        events: asyncio.Queue[WireEvent] = asyncio.Queue()
-
-        def emit(event: WireEvent) -> None:
-            # Processors may be called from a thread the task started, not only from the loop.
-            loop.call_soon_threadsafe(events.put_nowait, event)
-
+        events: asyncio.Queue[WireEvent | None] = asyncio.Queue()
+        # Processors may be called from a thread the task started, not only from the loop.
+        emit = active.emit_to(events)
         task, run = self._prepare(call, slot, fn, emit)
         host = slot.host
+        active.attach(run, slot, events)
 
         async def work() -> None:
+            active.start()
             try:
                 results = await run.astart_host(task.copy(), host)
             except asyncio.CancelledError:
                 raise
             except BaseException as error:
                 results = _failed_results(call, error, traceback.format_exc())
+            active.finish()
             emit(WireFinal(wire_results(results, host.name), location))
 
-        stream = self._stream(call, run, events)
         job = asyncio.ensure_future(work())
+        with active.lock:
+            active.job = job
         try:
-            async for event in stream:
+            async for event in self._stream(events):
                 yield event
         finally:
             if not job.done():
