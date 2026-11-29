@@ -90,7 +90,8 @@ counts how many times each host opens a session.
 
 ### User Story 4 - Run on a production cluster (Priority: P2)
 
-The engineer's team runs a Ray cluster. The engineer sets the cluster address and the role of
+The engineer's team runs a Ray cluster, and the engineer's machine is a node of that cluster
+(started with `ray start --address=...`). The engineer sets the cluster address and the role of
 their machine in the Nornir configuration, and their machine either only coordinates the run
 (`server`) or also runs tasks (`worker`).
 
@@ -110,8 +111,12 @@ and check where each host ran and that no Ray was started locally.
    **Then** the run fails before any host starts, with an error that names the address, and no
    local Ray is started.
 4. **Given** role `server` or `worker` with no address in code, configuration or the
-   environment, **When** the runner is created, **Then** it fails with an error saying an
-   address is required.
+   environment, **When** the runner is created, or at the latest when the first run starts,
+   **Then** it fails before any host starts with an error saying an address is required. A
+   role set in code with the address set only in the configuration is valid.
+6. **Given** role `server` or `worker` and a machine that is not a node of the cluster,
+   **When** a run starts, **Then** the run fails before any host starts with an error that
+   names the address and says the machine must be a node of the cluster.
 5. **Given** a setting in the code, a different value in the Nornir configuration and a third in
    the environment, **When** the runner resolves its settings, **Then** the code value wins,
    then the configuration, then the environment, then the default.
@@ -143,6 +148,9 @@ costly.
    that host fails with a deadline error, later output from the blocked call is discarded, the
    host's session is reopened on the next run, and the other hosts served by the same worker are
    not affected.
+6. **Given** an async task past its host's deadline, **When** the deadline passes, **Then** that
+   host fails with a deadline error, the task stops at the call it is waiting on, and the host's
+   session stays open for the next run.
 5. **Given** a task or argument that cannot be sent to the workers, **When** the run starts,
    **Then** the run fails before any host starts, with an error that names the task and the
    reason.
@@ -202,16 +210,21 @@ the setup or debug a failure.
   normal inheritance from groups and defaults.
 - **FR-007**: When a setting is given in more than one place, the order MUST be: code, then
   Nornir configuration, then the `RAY_ADDRESS` environment variable (address only), then the
-  built-in default.
+  built-in default. Exception: Nornir reads the deadlines (`per_host_timeout`, `timeout`) before
+  the run starts, so for a runner created in code they come from the code and the defaults
+  only; the documentation MUST say so.
 
 **Roles and cluster connection**
 
 - **FR-008**: The runner MUST support three roles: `both` (the runner manages Ray on the local
   machine and runs tasks there), `server` (the local machine coordinates only), and `worker` (the
   local machine joins the cluster and also runs tasks).
-- **FR-009**: When no address is set, the role MUST default to `both`.
+- **FR-009**: When no address is set, the role MUST default to `both`. When an address is set and
+  no role is given, the role MUST default to `worker`.
 - **FR-010**: Roles `server` and `worker` MUST require an address and MUST fail before any host
-  starts when the cluster cannot be reached. The runner MUST NOT fall back to local Ray.
+  starts when the cluster cannot be reached, or when the engineer's machine is not a node of
+  that cluster. The runner MUST NOT fall back to local Ray and MUST NOT start a Ray node in
+  these roles. The documentation MUST say that the machine must be a node of the cluster.
 - **FR-011**: In role `both`, the runner MUST start Ray when needed and stop it at process exit or
   when the runner is closed. If Ray is already running in the process, the runner MUST use it and
   MUST NOT stop it.
@@ -229,20 +242,27 @@ the setup or debug a failure.
 **Failures, cancellation and deadlines**
 
 - **FR-015**: A failure on one host MUST NOT stop or change the outcome of other hosts.
-- **FR-016**: The runner MUST NOT retry tasks or restart workers on its own.
+- **FR-016**: The runner MUST NOT retry a task, MUST NOT send a task twice for the same host
+  and run, and MUST NOT restart or replace a worker during a run. A worker slot left empty by
+  a dead worker, or by a worker retired under FR-019, MUST be filled only at the start of a
+  later run.
 - **FR-017**: When a worker dies, each host it was running MUST fail with an error naming the host
   and the node.
 - **FR-018**: Cancellation MUST keep workers and sessions: sync tasks stop at their next
   checkpoint and async tasks stop at the call they are waiting on.
 - **FR-019**: A sync host that passes its deadline MUST fail with a deadline error; its blocked
   call is abandoned and its output discarded; its session is reopened on the next run. A worker
-  whose number of abandoned calls passes a set limit MUST be replaced before the next run.
+  whose number of abandoned calls passes a set limit MUST be replaced at the start of a later
+  run. An async host that passes its deadline MUST fail with a deadline error, stop at the call
+  it is waiting on, and keep its session.
 - **FR-020**: A task or argument that cannot be sent to the workers MUST fail the run before any
-  host starts, with an error naming the task and the reason.
+  host starts, with an error naming the task and the reason. An Operation input built for one
+  host that cannot be sent MUST fail only that host, with the same error.
 - **FR-021**: An exception raised by a task on a worker MUST reach the driver with its original
   type when it can be rebuilt, and otherwise with its original type name and message.
 - **FR-022**: The errors the runner raises MUST be distinct, documented types: task cannot be
-  sent, cluster unreachable, worker died, and remote task error.
+  sent, cluster unreachable, worker died, remote task error, Operation task not registered on
+  the worker, no node can run workers, and invalid runner setting.
 
 **Results**
 
@@ -253,8 +273,10 @@ the setup or debug a failure.
 
 - **FR-024**: All use of private Nornir code MUST be confined to one adapter module, with each use
   listed in `dev/knowledge/nornir-private-api.md`.
-- **FR-025**: Task code MUST reach workers by reference; the documentation MUST state that workers
-  need the same packages installed as the driver.
+- **FR-025**: Task code importable from a module MUST reach workers by reference; functions
+  defined in `__main__` (scripts, notebooks) are serialized by value, as Ray does. The runner
+  MUST NOT ship packages. The documentation MUST state that workers need the same packages
+  installed as the driver.
 - **FR-026**: The repository MUST have a CI workflow that runs lint, type checks and tests on
   Python 3.10 and 3.14, against the lowest and the latest supported Ray.
 - **FR-027**: The repository MUST have a towncrier changelog set up, and this feature MUST add
@@ -297,7 +319,11 @@ the setup or debug a failure.
 - Placement by site is the next feature (`002-site-placement`). In this feature the site is read
   and recorded on results but hosts may run on any worker; role `both` does not yet declare sites.
 - Workers have the same Python packages installed as the driver; the runner does not ship code.
-- The Ray cluster is a trusted boundary; host credentials travel inside it.
+- The Ray cluster is a trusted boundary; host credentials and the Nornir configuration travel
+  inside it.
+- In roles `server` and `worker`, the engineer's machine is already a node of the cluster
+  (`ray start --address=...`). Connecting from outside the cluster needs Ray Client, which is
+  out of scope.
 - Defaults the plan will fix: the size of each worker's sync thread pool, the limit of abandoned
   calls before a worker is replaced, and the timeouts for connecting to a cluster.
 - Operations tasks registered only at runtime in the driver process cannot reach workers; only

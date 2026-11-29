@@ -25,7 +25,9 @@ Technical approach, decided in [research.md](research.md):
 - Cancellation keeps sessions; a sync call past its deadline is abandoned and its host's
   session reopened; a worker with too many abandoned calls is replaced between runs (R6, R7).
 - Roles `both`, `server` and `worker` decide whether Ray is started locally and which nodes
-  run workers; a configured cluster that cannot be reached fails the run (R9).
+  run workers; a configured cluster that cannot be reached fails the run (R9). In roles
+  `server` and `worker` the engineer's machine must already be a node of the cluster; the
+  runner starts no Ray node there, and the error says so when the local node is missing.
 - The repository gains a GitHub Actions CI workflow and towncrier (R17).
 
 ## Technical Context
@@ -164,9 +166,17 @@ Each step starts with failing tests (principle III).
 8. Failures: task exception, worker death, cancellation (sync and async), deadline and
    abandon, worker replacement, unsendable task.
 9. `cluster.py` roles with `ray.cluster_utils.Cluster`: `server`, `worker`, unreachable
-   address within 30 s, no fallback; lifecycle in subprocesses (start, `close()`, exit,
-   Ray started by the user left running).
-10. `ray` attribute on results; README; changelog fragment.
+   address within 30 s, no fallback; missing-address check after the configuration is
+   merged (role in code, address in configuration accepted); lifecycle in subprocesses
+   (start, `close()`, exit, Ray started by the user left running). The case of a machine
+   that is not a node of the cluster is tested if Ray lets a test reproduce it; otherwise
+   it is checked in `nornir-sandbox`.
+10. `ray` attribute on results; changelog fragment; README, which states: workers need the
+    same packages as the driver; in roles `server` and `worker` the machine must be a node of
+    the cluster; host credentials and the Nornir configuration travel inside the trusted
+    cluster; Operation tasks must be registered through entry points; a host's deadline runs
+    while it waits for a busy worker; deadlines set only in the Nornir configuration are not
+    read for a runner created in code.
 
 ## Risks
 
@@ -180,6 +190,9 @@ Each step starts with failing tests (principle III).
 - **`ray.init` blocking on an address that accepts TCP but is not Ray**: bounded by the
   helper thread and `connect_timeout` (R9); the helper thread may stay alive in the
   background after the error. A test covers it with a plain TCP listener.
+- **Engineer's machine not a node of the cluster**: `ray.init(address=...)` without Ray
+  Client needs a local Ray node. Mitigation: FR-010 makes this an explicit failure before any
+  host starts, with an error and README text that say the machine must be a node.
 - **Driver node IP on multi-homed machines**: the prototype needed the private
   `ray.init(_node_ip_address=...)` in its lab. This plan does not use it (R9); if the lab
   in `nornir-sandbox` shows the problem again, a later decision adds it.
@@ -203,8 +216,13 @@ are recorded so reviewers can check them against principle I:
 
 Taken without a reviewer during planning; listed in [research.md](research.md):
 
-- R10: role defaults to `worker` when an address is set and no role is given.
-- R10: a role set in code with the address only in the configuration is rejected at
-  creation.
+- R10: role defaults to `worker` when an address is set and no role is given. Confirmed by
+  the critique and recorded in spec FR-009.
+- R10: a role set in code with the address only in the configuration is accepted. The
+  missing-address check runs at the first run, after the configuration is merged and before
+  any host starts (spec story 4, scenario 4), not at creation. This replaces the earlier
+  rejection at creation.
 - R11: functions defined in `__main__` are serialized by value, as Ray does, rather than
-  refused (reading of FR-025).
+  refused. Confirmed by the critique and recorded in spec FR-025.
+- FR-016: refilling an empty or retired worker slot at the start of a later run is allowed;
+  replacing or restarting a worker during a run is not (spec FR-016, constitution V).

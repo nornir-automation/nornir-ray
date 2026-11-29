@@ -252,11 +252,10 @@ breaks the sessions of every other host on the worker, against spec story 5, sce
 - `role` defaults to `both` when no address is resolved, and to `worker` when an address is
   resolved but no role is given. **Confirm**: the spec fixes the default only when there is
   no address; `worker` was chosen because it keeps the behaviour of a plain `ray.init(address)`.
-- At creation, `RayRunner` raises `RunnerSettingsError` when the role given in code is
-  `server` or `worker` and neither the code nor `RAY_ADDRESS` gives an address (spec story
-  4, scenario 4). An address set only in the configuration is then not seen in time;
-  in that case the role and the address must come from the same layer. The check runs again
-  at the first run, with the configuration merged, before any host starts.
+- The check that roles `server` and `worker` have an address runs at the first run, after
+  the configuration is merged and before any host starts (spec story 4, scenario 4). A role
+  set in code with the address only in the configuration is valid (critique
+  2026-11-29, replacing the earlier rejection at creation).
 - `per_host_timeout` and `timeout` are read by Nornir core from `run_options` before the
   run starts, so for a runner created in code they come from the code layer and the
   defaults only.

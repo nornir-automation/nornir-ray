@@ -67,8 +67,8 @@ Behaviour:
 
 | Call | Guarantee |
 |------|-----------|
-| `RayRunner(...)` | Validates the options given; raises `RunnerSettingsError` for an unknown or invalid value, or for role `server`/`worker` with no address in code or `RAY_ADDRESS`. Does not connect to Ray |
-| First `run`/`arun`/`execute`/`aexecute` | Merges the configuration (R10), connects to Ray (R9), starts the workers. Fails before any host starts with `RunnerSettingsError`, `RayClusterUnreachableError`, `NoWorkerNodeError` or `TaskNotSerializableError` |
+| `RayRunner(...)` | Validates the options given; raises `RunnerSettingsError` for an unknown or invalid value. Does not connect to Ray |
+| First `run`/`arun`/`execute`/`aexecute` | Merges the configuration (R10), checks that roles `server`/`worker` have an address, connects to Ray (R9), starts the workers. Fails before any host starts with `RunnerSettingsError`, `RayClusterUnreachableError`, `NoWorkerNodeError` or `TaskNotSerializableError` |
 | Each run | Every host is recorded exactly once; one host's failure does not change another's outcome (FR-015); no retry (FR-016) |
 | Zero hosts | Returns an empty result; starts no workers |
 | `close()` | Kills the workers of this runner's pool if no other open runner shares it, and stops Ray if the runner started it and no other open runner uses it. Idempotent |
