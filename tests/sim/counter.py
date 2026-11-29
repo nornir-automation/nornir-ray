@@ -29,6 +29,7 @@ class SessionCounter:
         self._closes: Counter[str] = Counter()
         self._calls: Counter[tuple[str, str]] = Counter()
         self._broken: set[str] = set()
+        self._overlaps: Counter[str] = Counter()
 
     def record_open(self, host: str) -> None:
         self._opens[host] += 1
@@ -39,9 +40,16 @@ class SessionCounter:
     def record_call(self, host: str, task: str) -> None:
         self._calls[(host, task)] += 1
 
+    def record_overlap(self, host: str) -> None:
+        self._overlaps[host] += 1
+
     def opens(self) -> dict[str, int]:
         """Return the number of sessions opened, by host name."""
         return dict(self._opens)
+
+    def overlaps(self) -> dict[str, int]:
+        """Return how many times a session was used while another call was using it, by host name."""
+        return dict(self._overlaps)
 
     def closes(self) -> dict[str, int]:
         """Return the number of sessions closed, by host name."""
@@ -70,6 +78,7 @@ class SessionCounter:
         self._closes.clear()
         self._calls.clear()
         self._broken.clear()
+        self._overlaps.clear()
 
 
 _handle: Any = None
@@ -107,6 +116,11 @@ def closes() -> dict[str, int]:
 def calls(task: str | None = None) -> dict[str, int]:
     """Return the number of task calls by host name, for one task name or for all tasks."""
     return ray.get(get_counter().calls.remote(task))
+
+
+def overlaps() -> dict[str, int]:
+    """Return how many times a session was used by two calls at once, by host name."""
+    return ray.get(get_counter().overlaps.remote())
 
 
 def mark_broken(host: str) -> None:

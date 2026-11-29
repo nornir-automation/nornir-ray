@@ -6,8 +6,8 @@ events, and applies cancellation and deadlines as with the built-in runners; the
 runs each host's task on the worker that serves the host (research R1).
 
 Creating a runner only checks the options given in code. The first run merges them with the
-Nornir configuration, connects to Ray and starts the workers; every run fills the empty worker
-slots before any host starts.
+Nornir configuration, connects to Ray and takes the worker pool shared by the runners with the
+same pool settings; every run fills the empty worker slots before any host starts.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from nornir.plugins.runners import AsyncioRunner, ThreadedRunner
 from nornir_ray import cluster
 from nornir_ray._nornir_adapter import RemoteTask
 from nornir_ray.errors import NoWorkerNodeError
-from nornir_ray.pool import PoolSettings, WorkerPool
+from nornir_ray.pool import WorkerPool
 from nornir_ray.relay import RunDispatcher
 from nornir_ray.settings import Role, RunnerSettings, check_role_address, merge_settings, validate_options
 
@@ -169,14 +169,7 @@ class RayRunner:
                 self._connected = True
             pool = self._pool
             if pool is None:
-                pool = self._pool = WorkerPool(
-                    PoolSettings(
-                        workers_per_node=settings.workers_per_node,
-                        hosts_per_worker=settings.hosts_per_worker,
-                        max_abandoned_calls=settings.max_abandoned_calls,
-                        worker_start_timeout=settings.worker_start_timeout,
-                    )
-                )
+                pool = self._pool = cluster.acquire_pool(settings)
             pool.fill(cluster.worker_nodes())
             if not pool.worker_ids:
                 raise NoWorkerNodeError(settings.role, settings.address)
@@ -192,8 +185,10 @@ class RayRunner:
         return dict(runner_config.options or {})
 
     def close(self) -> None:
-        """Close the workers' sessions, kill the workers, and stop Ray if the runner started it.
+        """Release the runner's worker pool, and stop Ray if the runners started it.
 
+        The pool is shared by the runners of the process with the same pool settings; its
+        workers' sessions are closed and the workers killed when its last runner closes.
         Ray started by the runners stops when the last open runner of the process closes. Ray
         that was running before the first run is never stopped. Calling `close()` again does
         nothing.
@@ -206,7 +201,7 @@ class RayRunner:
             connected, self._connected = self._connected, False
         try:
             if pool is not None:
-                pool.close()
+                cluster.release_pool(pool)
         finally:
             if connected:
                 cluster.release()

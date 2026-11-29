@@ -169,14 +169,14 @@ Nobody could be asked while writing this file, so these points were decided here
 
 ### Tests for User Story 3 (write first, must fail)
 
-- [ ] T048 [P] [US3] Session tests in `tests/integration/test_sessions.py`: a second run opens zero sessions; a host whose session is marked broken reopens only that host; a host whose inventory data changed between runs reopens only that host and its old session is closed; each host keeps the same `worker_id` across runs; a new `RayRunner` with the same pool settings, or `nr.with_runner`, reuses the sessions; the number of `TaskWorker` actors equals `workers_per_node` (spec story 3; FR-013, FR-014; research R5, R15)
-- [ ] T049 [P] [US3] Concurrent runs test in `tests/integration/test_concurrent_runs.py`: two runs started at the same time on the same hosts never use one host's session at the same time (the simulated connection records overlapping use), and both complete (edge cases)
-- [ ] T050 [P] [US3] Scale tests marked `scale` in `tests/integration/test_scale.py`: 1,000 simulated hosts, second run opens zero sessions (SC-003); 2,000 simulated hosts complete with exactly `workers_per_node` `TaskWorker` actors on the node (SC-004)
+- [X] T048 [P] [US3] Session tests in `tests/integration/test_sessions.py`: a second run opens zero sessions; a host whose session is marked broken reopens only that host; a host whose inventory data changed between runs reopens only that host and its old session is closed; each host keeps the same `worker_id` across runs; a new `RayRunner` with the same pool settings, or `nr.with_runner`, reuses the sessions; the number of `TaskWorker` actors equals `workers_per_node` (spec story 3; FR-013, FR-014; research R5, R15)
+- [X] T049 [P] [US3] Concurrent runs test in `tests/integration/test_concurrent_runs.py`: two runs started at the same time on the same hosts never use one host's session at the same time (the simulated connection records overlapping use), and both complete (edge cases)
+- [X] T050 [P] [US3] Scale tests marked `scale` in `tests/integration/test_scale.py`: 1,000 simulated hosts, second run opens zero sessions (SC-003); 2,000 simulated hosts complete with exactly `workers_per_node` `TaskWorker` actors on the node (SC-004)
 
 ### Implementation for User Story 3
 
-- [ ] T051 [US3] Add session reuse to `TaskWorker.run` in `src/nornir_ray/worker.py`: reuse the kept `HostSlot` when `data-model.md` `HostSlot.fingerprint` matches `TaskCall.fingerprint`; otherwise close the old host's sessions with `Host.close_connections()` / `aclose_connections()` and keep the new host
-- [ ] T052 [US3] Add the process-wide pool registry to `src/nornir_ray/cluster.py`: runners with the same `workers_per_node`, `hosts_per_worker` and `max_abandoned_calls` share one `WorkerPool`; the pool is released when its last runner closes (research R15)
+- [X] T051 [US3] Add session reuse to `TaskWorker.run` in `src/nornir_ray/worker.py`: reuse the kept `HostSlot` when `data-model.md` `HostSlot.fingerprint` matches `TaskCall.fingerprint`; otherwise close the old host's sessions with `Host.close_connections()` / `aclose_connections()` and keep the new host
+- [X] T052 [US3] Add the process-wide pool registry to `src/nornir_ray/cluster.py`: runners with the same `workers_per_node`, `hosts_per_worker` and `max_abandoned_calls` share one `WorkerPool`; the pool is released when its last runner closes (research R15)
 
 **Checkpoint**: User Stories 1 to 3 pass their tests.
 

@@ -50,6 +50,19 @@ class SimSession:
     mode: str
     session_id: int = field(default_factory=_next_session_id)
     closed: bool = False
+    users: int = 0
+    _users_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def enter(self) -> bool:
+        """Count one more call using the session; return whether another call was already using it."""
+        with self._users_lock:
+            self.users += 1
+            return self.users > 1
+
+    def leave(self) -> None:
+        """Count one call fewer using the session."""
+        with self._users_lock:
+            self.users -= 1
 
     def send(self, command: str) -> str:
         """Return a fixed answer, as a device would answer a command."""

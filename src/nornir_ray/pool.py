@@ -9,6 +9,7 @@ nodes that left the cluster are dropped. Nothing is retried or restarted during 
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -56,11 +57,14 @@ class WorkerPool:
     def __init__(self, settings: PoolSettings) -> None:
         self.settings = settings
         self._workers: dict[str, Any] = {}
+        # Runners that share the pool may start runs from several threads at once.
+        self._lock = threading.RLock()
 
     @property
     def worker_ids(self) -> tuple[str, ...]:
         """The identities of the live workers, sorted."""
-        return tuple(sorted(self._workers))
+        with self._lock:
+            return tuple(sorted(self._workers))
 
     @property
     def total_slots(self) -> int:
@@ -73,6 +77,10 @@ class WorkerPool:
         Waits up to `worker_start_timeout` for the new workers; a worker that is not ready by
         then is killed and its slot stays empty for this run.
         """
+        with self._lock:
+            self._fill(node_ids)
+
+    def _fill(self, node_ids: Iterable[str]) -> None:
         nodes = set(node_ids)
         for identity in [identity for identity in self._workers if identity.rsplit("/", 1)[0] not in nodes]:
             logger.info("Worker %s: its node left the cluster, slot dropped", identity)
@@ -121,16 +129,18 @@ class WorkerPool:
 
     def place(self, host_names: Iterable[str]) -> Placement:
         """Return the worker of each host, by rendezvous hashing over the live workers."""
-        return Placement(
-            workers=dict(self._workers),
-            assignment=assign(host_names, self._workers),
-            total_slots=self.total_slots,
-        )
+        with self._lock:
+            return Placement(
+                workers=dict(self._workers),
+                assignment=assign(host_names, self._workers),
+                total_slots=self.total_slots,
+            )
 
     def close(self) -> None:
         """Close the sessions every worker keeps, then kill the workers."""
-        workers = list(self._workers.items())
-        self._workers.clear()
+        with self._lock:
+            workers = list(self._workers.items())
+            self._workers.clear()
         closing = {handle.close.remote(): identity for identity, handle in workers}
         if closing:
             _, not_closed = ray.wait(

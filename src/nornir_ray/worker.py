@@ -175,6 +175,17 @@ def _task_function(call: TaskCall) -> Callable[..., Any] | OperationTaskNotOnWor
     return registration.task
 
 
+def _register_connection_plugins() -> None:
+    """Register the connection plugins advertised by entry points, as `InitNornir` does on the driver.
+
+    Ray sends the `TaskWorker` class by value, with copies of the objects its methods name.
+    A module-level function is sent by reference, so the registers filled here are the ones
+    Nornir reads on the worker.
+    """
+    ConnectionPluginRegister.auto_register()
+    CapabilityConnectionPluginRegister.auto_register()
+
+
 def _actor_class(cls: type[_T]) -> ActorClass[_T]:
     """Return `cls` as a Ray actor class with the `control` concurrency group."""
     # The typed overloads of `ray.remote` do not list `concurrency_groups`.
@@ -210,9 +221,7 @@ class TaskWorker:
         self._hosts: dict[str, HostSlot] = {}
         self._calls: dict[str, ActiveCall] = {}
         self._abandoned_running = 0
-        # The worker runs tasks outside `InitNornir`, which registers these on the driver.
-        ConnectionPluginRegister.auto_register()
-        CapabilityConnectionPluginRegister.auto_register()
+        _register_connection_plugins()
 
     def _status(self) -> WorkerStatus:
         return WorkerStatus(
@@ -243,6 +252,7 @@ class TaskWorker:
         async with self._admission:
             slot = self._slot(call)
             async with slot.lock:
+                await self._refresh(slot, call)
                 location = self._location(call)
                 fn = _task_function(call)
                 if isinstance(fn, OperationTaskNotOnWorkerError):
@@ -263,6 +273,39 @@ class TaskWorker:
             slot = HostSlot(host=call.host, fingerprint=call.fingerprint)
             self._hosts[call.host.name] = slot
         return slot
+
+    async def _refresh(self, slot: HostSlot, call: TaskCall) -> None:
+        """Keep the slot's host, and its open sessions, when the call's inventory data is unchanged.
+
+        When the fingerprint differs, close the sessions of the kept host and keep the call's
+        host instead (research R5). The caller holds the slot's lock, so no call uses the old
+        sessions while they close.
+        """
+        if slot.fingerprint == call.fingerprint:
+            return
+        old = slot.host
+        slot.host = call.host
+        slot.fingerprint = call.fingerprint
+        logger.info("Host %r: inventory data changed, closing its old sessions", old.name)
+        await self._close_sessions(old)
+
+    async def _close_sessions(self, host: Host) -> None:
+        """Close every session of `host`, sync sessions on a worker thread, then async ones on the loop.
+
+        A failure is logged: one host's sessions failing to close must not fail the call or
+        keep other sessions open.
+        """
+        loop = asyncio.get_running_loop()
+        try:
+            # Sync plugins may block, so they close on a thread. Sessions bound to asyncio mode
+            # make `close_connections` raise after it tried every session; they close next.
+            await loop.run_in_executor(self._executor, host.close_connections)
+        except Exception:  # retried below for asyncio sessions, logged otherwise
+            logger.debug("Host %r: some sessions did not close on a thread", host.name, exc_info=True)
+        try:
+            await host.aclose_connections()
+        except Exception:  # one host's failure must not keep the others open
+            logger.exception("Host %r: closing its sessions failed", host.name)
 
     def _location(self, call: TaskCall) -> RunLocation:
         return RunLocation(node_id=self._node_id, node_name=self._node_name, site=call.site, worker_id=self._worker_id)
@@ -359,9 +402,5 @@ class TaskWorker:
         """Close the sessions of every kept host and forget the hosts."""
         slots = list(self._hosts.values())
         self._hosts.clear()
-        loop = asyncio.get_running_loop()
         for slot in slots:
-            try:
-                await loop.run_in_executor(self._executor, slot.host.close_connections)
-            except Exception:  # one host's failure must not keep the others open
-                logger.exception("Host %r: closing its sessions failed", slot.host.name)
+            await self._close_sessions(slot.host)

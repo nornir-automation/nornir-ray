@@ -185,6 +185,28 @@ async def ause_connection(task: Task, command: str = "show version") -> Result:
     return Result(host=task.host, result=session.send(command), session_id=session.session_id)
 
 
+def hold_session(task: Task, seconds: float = 0.2) -> Result:
+    """Use the host's `sim` session for `seconds`; record an overlap when another call uses it too."""
+    session = get_session(task)
+    if session.enter():
+        ray.get(get_counter().record_overlap.remote(task.host.name))
+    try:
+        time.sleep(seconds)
+    finally:
+        session.leave()
+    return Result(host=task.host, result=session.session_id)
+
+
+def report_worker(task: Task) -> Result:
+    """Open or reuse the host's `sim` session and return the ID of the Ray actor that runs the task."""
+    session = get_session(task)
+    return Result(
+        host=task.host,
+        result=ray.get_runtime_context().get_actor_id(),
+        session_id=session.session_id,
+    )
+
+
 # Call counting.
 
 
