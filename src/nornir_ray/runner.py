@@ -170,7 +170,10 @@ class RayRunner:
             pool = self._pool
             if pool is None:
                 pool = self._pool = cluster.acquire_pool(settings)
-            pool.fill(cluster.worker_nodes())
+            nodes = cluster.worker_nodes(settings.role)
+            if not nodes:
+                raise NoWorkerNodeError(settings.role, settings.address)
+            pool.fill(nodes)
             if not pool.worker_ids:
                 raise NoWorkerNodeError(settings.role, settings.address)
             placement = pool.place(host.name for host in hosts)
