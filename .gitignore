@@ -29,3 +29,9 @@ coverage.xml
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# Spec Kit workflow run state (machine-local, absolute paths)
+.specify/workflows/runs/
+.specify/extensions/.cache/
+.specify/workflows/.cache/
+.specify/.workflow-install.lock

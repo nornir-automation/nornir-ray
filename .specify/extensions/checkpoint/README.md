@@ -41,7 +41,7 @@ While executing the implementation, the agent commits at natural checkpoints. A 
 
 Add `spec-kit-checkpoint` to your spec-kit extensions:
 
-```text
+```
 aaronrsun/spec-kit-checkpoint
 ```
 
@@ -49,7 +49,7 @@ aaronrsun/spec-kit-checkpoint
 
 Once installed, the `/speckit.checkpoint.commit` command is available for the agent to call whenever it needs to commit staged changes with a descriptive message.
 
-```text
+```
 /speckit.checkpoint.commit
 ```
 
@@ -57,7 +57,7 @@ The agent will determine the appropriate commit message based on the work just c
 
 ## Project Structure
 
-```text
+```
 extension.yml          # Extension metadata and command registration
 commands/
   commit.md            # Command definition for committing changes

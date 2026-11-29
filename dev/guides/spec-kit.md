@@ -15,20 +15,35 @@ How spec-kit was installed in this repository, so the setup can be reproduced or
 - Claude Code is the default integration. Both integrations write skills to
   `.agents/skills/`, through the `.claude/skills` symlink for Claude Code.
 
-## Extensions
+## OpsMill workflow bundle
 
-| Extension | Version | Source |
-|-----------|---------|--------|
-| `git` | 1.0.9 | Bundled with the Specify CLI |
-| `opsmill` | 1.5.1 | [opsmill/opsmill-speckit v1.5.1](https://github.com/opsmill/opsmill-speckit/releases/tag/v1.5.1) |
-| `critique` | 1.0.0 | Copy of [arunt14/spec-kit-critique](https://github.com/arunt14/spec-kit-critique) at commit `907fa6b`, kept in `opsmill/opsmill-skills` under `opsmill-presales/extensions/speckit-deps/critique` |
-| `checkpoint` | 1.0.0 | Copy of [aaronrsun/spec-kit-checkpoint](https://github.com/aaronrsun/spec-kit-checkpoint) at commit `e253974`, kept in `opsmill/opsmill-skills` under `opsmill-presales/extensions/speckit-deps/checkpoint` |
-
-The `opsmill` workflows call the `speckit-critique-run` and `speckit-checkpoint-commit`
-skills, which is why `critique` and `checkpoint` are installed.
+The OpsMill commands, workflows and their third-party dependencies come from the
+[`opsmill-sdd` bundle](https://github.com/opsmill/opsmill-speckit/tree/main/bundles/opsmill-sdd)
+of [opsmill/opsmill-speckit](https://github.com/opsmill/opsmill-speckit), which pins every
+component at an exact version. `.specify/bundle-records.json` records what it installed.
 
 ```bash
-specify extension add opsmill --from https://github.com/opsmill/opsmill-speckit/archive/refs/tags/v1.5.1.zip
-specify extension add <opsmill-skills>/opsmill-presales/extensions/speckit-deps/critique --dev
-specify extension add <opsmill-skills>/opsmill-presales/extensions/speckit-deps/checkpoint --dev
+for kind in extension preset workflow bundle; do
+  curl -fsSL -o ".specify/$kind-catalogs.yml" \
+    "https://raw.githubusercontent.com/opsmill/opsmill-speckit/main/catalog/specify/$kind-catalogs.yml"
+done
+specify bundle install opsmill-sdd
 ```
+
+| Component | Kind | Version |
+|-----------|------|---------|
+| `opsmill` | extension | 1.5.1 |
+| `critique` | extension | 1.0.0 |
+| `checkpoint` | extension | 1.0.0 |
+| `reconcile` | extension | 1.3.1 |
+| `critique-opsmill` | preset | 1.5.0 |
+| `reconcile-opsmill` | preset | 1.5.0 |
+| `opsmill-prep`, `opsmill-implement`, `opsmill-auto` | workflows | see `.specify/workflows/` |
+
+The `git` extension (1.0.9) is bundled with the Specify CLI and installed separately with
+`specify init --extension git`.
+
+`.specify/workflows/runs/` is gitignored: it holds the state of each workflow run, with
+absolute paths of the machine, and the workflows refuse to run when it is not ignored.
+
+To move to a later release: `specify bundle update opsmill-sdd`.

@@ -31,7 +31,7 @@ Reports are generated at `FEATURE_DIR/critiques/critique-{timestamp}.md` using `
 
 ## Workflow Position
 
-```text
+```
 /speckit.plan → /speckit.critique.run → /speckit.tasks
 ```
 
