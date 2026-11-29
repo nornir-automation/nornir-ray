@@ -1,0 +1,218 @@
+"""Simulated Nornir tasks, sync and async, used to compare `RayRunner` with the Nornir runners.
+
+Each sync task has an async counterpart whose name starts with `a`. They live in an importable
+module, so Ray workers load them by reference rather than by value.
+
+Failing tasks pick their hosts with `fail_hosts`, a collection of host names. Tasks that count
+their own calls record them in `SessionCounter` under the task name given by `count_as`, so a
+test can prove a task ran once per host and was never retried.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+import time
+from collections.abc import AsyncIterator, Collection, Generator
+from typing import Any
+
+import ray
+from nornir.core.task import PartialResult, Result, Task
+
+from sim.connection import aget_session, get_session
+from sim.counter import get_counter
+
+BOOM = "boom"
+
+
+class UnpicklableError(Exception):
+    """An exception that `pickle` cannot serialize, because it holds a lock."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.lock = threading.Lock()
+
+
+def _check_failure(task: Task, fail_hosts: Collection[str]) -> None:
+    if task.host.name in fail_hosts:
+        raise ValueError(BOOM)
+
+
+# Return a value, or fail on chosen hosts.
+
+
+def return_value(task: Task, value: Any = None, fail_hosts: Collection[str] = ()) -> Result:
+    """Return `value`, or `"<host>-ok"` when no value is given; raise `ValueError` on `fail_hosts`."""
+    _check_failure(task, fail_hosts)
+    return Result(host=task.host, result=f"{task.host.name}-ok" if value is None else value)
+
+
+async def areturn_value(task: Task, value: Any = None, fail_hosts: Collection[str] = ()) -> Result:
+    """Async `return_value`."""
+    await asyncio.sleep(0)
+    _check_failure(task, fail_hosts)
+    return Result(host=task.host, result=f"{task.host.name}-ok" if value is None else value)
+
+
+def changed_value(task: Task) -> Result:
+    """Return a result with `changed`, `diff` and an extra attribute set."""
+    return Result(host=task.host, result=task.host.name, changed=True, diff=f"+{task.host.name}", extra="x")
+
+
+async def achanged_value(task: Task) -> Result:
+    """Async `changed_value`."""
+    await asyncio.sleep(0)
+    return Result(host=task.host, result=task.host.name, changed=True, diff=f"+{task.host.name}", extra="x")
+
+
+def fail(task: Task, fail_hosts: Collection[str] | None = None) -> Result:
+    """Raise `ValueError("boom")` on `fail_hosts`, or on every host when it is `None`."""
+    if fail_hosts is None or task.host.name in fail_hosts:
+        raise ValueError(BOOM)
+    return Result(host=task.host, result="ok")
+
+
+async def afail(task: Task, fail_hosts: Collection[str] | None = None) -> Result:
+    """Async `fail`."""
+    await asyncio.sleep(0)
+    if fail_hosts is None or task.host.name in fail_hosts:
+        raise ValueError(BOOM)
+    return Result(host=task.host, result="ok")
+
+
+# Report progress.
+
+
+def report_progress(task: Task, steps: int = 3, fail_hosts: Collection[str] = ()) -> Generator[Any, None, str]:
+    """Yield `steps` partial results with a progress fraction, then return `"done"`."""
+    for step in range(steps):
+        yield PartialResult(task.host, result=f"step {step}", progress=(step + 1) / steps)
+    _check_failure(task, fail_hosts)
+    return "done"
+
+
+async def areport_progress(task: Task, steps: int = 3, fail_hosts: Collection[str] = ()) -> AsyncIterator[Any]:
+    """Async `report_progress`; an async generator ends by yielding its `Result`."""
+    for step in range(steps):
+        await asyncio.sleep(0)
+        yield PartialResult(task.host, result=f"step {step}", progress=(step + 1) / steps)
+    _check_failure(task, fail_hosts)
+    yield Result(host=task.host, result="done")
+
+
+# Run subtasks.
+
+
+def with_subtasks(task: Task, count: int = 2, fail_hosts: Collection[str] = ()) -> Result:
+    """Run `return_value` as `count` subtasks, then a progress subtask, and return their values."""
+    values = []
+    for index in range(count):
+        values.append(task.run(return_value, name=f"sub-{index}", value=index).result)
+    task.run(report_progress, name="sub-progress", steps=2)
+    _check_failure(task, fail_hosts)
+    return Result(host=task.host, result=values)
+
+
+async def awith_subtasks(task: Task, count: int = 2, fail_hosts: Collection[str] = ()) -> Result:
+    """Async `with_subtasks`."""
+    values = []
+    for index in range(count):
+        values.append((await task.arun(areturn_value, name=f"sub-{index}", value=index)).result)
+    await task.arun(areport_progress, name="sub-progress", steps=2)
+    _check_failure(task, fail_hosts)
+    return Result(host=task.host, result=values)
+
+
+def failing_subtask(task: Task) -> Result:
+    """Run a subtask that fails; Nornir raises `NornirSubTaskError` in the parent."""
+    task.run(fail, name="sub-fail")
+    return Result(host=task.host, result="not reached")
+
+
+async def afailing_subtask(task: Task) -> Result:
+    """Async `failing_subtask`."""
+    await task.arun(afail, name="sub-fail")
+    return Result(host=task.host, result="not reached")
+
+
+# Checkpoints and blocking.
+
+
+def checkpoint_loop(task: Task, iterations: int = 5, interval: float = 0.01) -> Result:
+    """Sleep `interval` seconds `iterations` times, calling `task.checkpoint()` after each."""
+    done = 0
+    for _ in range(iterations):
+        time.sleep(interval)
+        task.checkpoint()
+        done += 1
+    return Result(host=task.host, result=done)
+
+
+async def acheckpoint_loop(task: Task, iterations: int = 5, interval: float = 0.01) -> Result:
+    """Async `checkpoint_loop`, with `asyncio.sleep`."""
+    done = 0
+    for _ in range(iterations):
+        await asyncio.sleep(interval)
+        task.checkpoint()
+        done += 1
+    return Result(host=task.host, result=done)
+
+
+def block(task: Task, seconds: float = 1.0) -> Result:
+    """Block the thread for `seconds` with `time.sleep`, with no checkpoint."""
+    time.sleep(seconds)
+    return Result(host=task.host, result=seconds)
+
+
+async def ablock(task: Task, seconds: float = 1.0) -> Result:
+    """Wait `seconds` with `asyncio.sleep`, with no checkpoint."""
+    await asyncio.sleep(seconds)
+    return Result(host=task.host, result=seconds)
+
+
+# Connections.
+
+
+def use_connection(task: Task, command: str = "show version") -> Result:
+    """Send `command` through the host's `sim` session, opening it when needed."""
+    session = get_session(task)
+    return Result(host=task.host, result=session.send(command), session_id=session.session_id)
+
+
+async def ause_connection(task: Task, command: str = "show version") -> Result:
+    """Send `command` through the host's `sim_async` session, opening it when needed."""
+    session = await aget_session(task)
+    return Result(host=task.host, result=session.send(command), session_id=session.session_id)
+
+
+# Call counting.
+
+
+def count_call(task: Task, count_as: str = "count_call", fail_hosts: Collection[str] = ()) -> Result:
+    """Record one call for the host in `SessionCounter`, then fail on `fail_hosts`."""
+    ray.get(get_counter().record_call.remote(task.host.name, count_as))
+    _check_failure(task, fail_hosts)
+    return Result(host=task.host, result="counted")
+
+
+async def acount_call(task: Task, count_as: str = "acount_call", fail_hosts: Collection[str] = ()) -> Result:
+    """Async `count_call`."""
+    await get_counter().record_call.remote(task.host.name, count_as)
+    _check_failure(task, fail_hosts)
+    return Result(host=task.host, result="counted")
+
+
+# Exceptions that cannot travel as they are.
+
+
+def raise_unpicklable(task: Task) -> Result:
+    """Raise `UnpicklableError`, which `pickle` cannot serialize."""
+    msg = f"cannot pickle me on {task.host.name}"
+    raise UnpicklableError(msg)
+
+
+async def araise_unpicklable(task: Task) -> Result:
+    """Async `raise_unpicklable`."""
+    await asyncio.sleep(0)
+    msg = f"cannot pickle me on {task.host.name}"
+    raise UnpicklableError(msg)
