@@ -136,6 +136,19 @@ class WorkerPool:
                 total_slots=self.total_slots,
             )
 
+    def mark_dead(self, identity: str, handle: Any) -> None:
+        """Empty the slot of the worker `handle`, which died during a call.
+
+        The slot is filled again only at the start of a later run (`fill`). When the slot
+        already holds another worker, started by a run that began after the death, it is kept.
+        """
+        with self._lock:
+            if self._workers.get(identity) is not handle:
+                return
+            del self._workers[identity]
+        logger.warning("Worker %s died; its slot stays empty until the next run", identity)
+        self._kill(handle)
+
     def close(self) -> None:
         """Close the sessions every worker keeps, then kill the workers."""
         with self._lock:

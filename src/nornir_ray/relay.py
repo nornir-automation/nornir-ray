@@ -18,12 +18,14 @@ from typing import Any
 import ray
 from nornir.core.exceptions import NornirSubTaskError
 from nornir.core.task import MultiResult, PartialResult, Result, Task
+from ray.exceptions import ActorUnavailableError, RayActorError
 
 from nornir_ray._nornir_adapter import (
     complete_stand_in_subtask,
     report_subtask_partial,
     start_stand_in_subtask,
 )
+from nornir_ray.errors import WorkerDiedError
 from nornir_ray.pool import Placement
 from nornir_ray.wire import (
     SubtaskName,
@@ -36,6 +38,18 @@ from nornir_ray.wire import (
     rebuild_results,
 )
 
+#: Errors Ray raises on a call's stream when the worker process is gone (`ActorDiedError` is a
+#: `RayActorError`).
+WORKER_GONE_ERRORS = (RayActorError, ActorUnavailableError)
+
+#: Called with the worker identity and handle when a worker died during a call.
+WorkerDied = Callable[[str, Any], None]
+
+
+def _ignore_death(identity: str, handle: Any) -> None:
+    pass
+
+
 #: Seconds the sync relay waits for the next event before it calls `task.checkpoint()` again.
 POLL_INTERVAL = 0.2
 
@@ -46,10 +60,12 @@ class RunDispatcher:
 
     placement: Placement
     site_key: str | None
+    on_worker_died: WorkerDied = _ignore_death
     stopped: threading.Event = field(default_factory=threading.Event)
 
     def relay(self, call: TaskCall) -> Callable[..., Any]:
-        worker = self.placement.worker_for(call.host.name)
+        identity = self.placement.assignment[call.host.name]
+        worker = WorkerRef(identity, self.placement.workers[identity], self.on_worker_died)
         if call.asynchronous:
 
             async def arelay(task: Task, **_params: Any) -> AsyncGenerator[PartialResult | Result, None]:
@@ -70,6 +86,21 @@ class RunDispatcher:
         threads waiting for their workers, and the process would wait for them before it exits.
         """
         self.stopped.set()
+
+
+@dataclass(frozen=True)
+class WorkerRef:
+    """The worker that serves a host: its identity, its handle, and what to do when it dies."""
+
+    identity: str
+    handle: Any
+    on_died: WorkerDied = _ignore_death
+
+    def died(self, host: str, error: BaseException) -> WorkerDiedError:
+        """Empty the worker's slot and return the error recorded for `host` (FR-017)."""
+        self.on_died(self.identity, self.handle)
+        node = self.identity.rsplit("/", 1)[0]
+        return WorkerDiedError(host, node, self.identity, f"{type(error).__name__}: {error}")
 
 
 class RunInterruptedError(RuntimeError):
@@ -132,17 +163,21 @@ class _CallEvents:
 
 
 def sync_relay(
-    task: Task, call: TaskCall, worker: Any, stopped: threading.Event
+    task: Task, call: TaskCall, worker: WorkerRef, stopped: threading.Event
 ) -> Generator[PartialResult, None, Result]:
     """Run `call` on `worker` and relay its events for `task`, the host's `RemoteTask`.
 
     Yields the top-level partial results, so Nornir reports them and checkpoints after each;
-    returns the top result, after adding the subtask results to `task.results`.
+    returns the top result, after adding the subtask results to `task.results`. When the
+    worker dies, raises `WorkerDiedError` for the host and empties the worker's slot.
     """
     events = _CallEvents(task)
-    stream = worker.run.remote(call)
+    stream = worker.handle.run.remote(call)
     while True:
-        event = _next_event(stream, task, stopped)
+        try:
+            event = _next_event(stream, task, stopped)
+        except WORKER_GONE_ERRORS as error:
+            raise worker.died(task.host.name, error) from error
         if event is None:
             raise events.missing_final()
         handled = events.handle(event)
@@ -152,15 +187,24 @@ def sync_relay(
             yield handled
 
 
-async def async_relay(task: Task, call: TaskCall, worker: Any) -> AsyncGenerator[PartialResult | Result, None]:
+async def async_relay(task: Task, call: TaskCall, worker: WorkerRef) -> AsyncGenerator[PartialResult | Result, None]:
     """Run `call` on `worker` and relay its events for `task`, on the caller's event loop.
 
     Yields the top-level partial results, then the top result: an async generator task ends by
-    yielding its `Result`. Cancelling the host's asyncio task stops the relay at once.
+    yielding its `Result`. Cancelling the host's asyncio task stops the relay at once. When the
+    worker dies, raises `WorkerDiedError` for the host and empties the worker's slot.
     """
     events = _CallEvents(task)
-    async for ref in worker.run.remote(call):
-        handled = events.handle(await ref)
+    stream = worker.handle.run.remote(call)
+    while True:
+        try:
+            ref = await anext(stream)
+            event = await ref
+        except StopAsyncIteration:
+            break
+        except WORKER_GONE_ERRORS as error:
+            raise worker.died(task.host.name, error) from error
+        handled = events.handle(event)
         if handled is not None:
             yield handled
         if isinstance(handled, Result):

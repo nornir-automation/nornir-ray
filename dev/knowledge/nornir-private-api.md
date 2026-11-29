@@ -62,8 +62,10 @@ Operation and connection it runs.
 | `nornir.core.operations._OperationTask` | The task that `run_operation` and `arun_operation` build; it selects the platform task and builds the input when each host starts | `isinstance(inner, _OperationTask)` tells an Operation from a plain task, so the call carries an `OperationCall` instead of the function |
 | `_OperationTask.operation` | The Operation class; its `name` is the key of the `OperationRegistry` | Gives `OperationCall.operation`, the name the worker looks up in its own registry |
 | `_OperationTask.connection` | The connection name of the run; with the host's platform, it selects the task | Gives `OperationCall.connection`, and the platform through the public `host.get_connection_parameters(connection).platform` |
+| `_OperationTask.per_host` | `True` when the input is a callable that builds one input for each host when the host starts | `check_sendable` serializes the shared input before any host starts only when it is `False`; when it is `True`, `RemoteTask` serializes each host's input at host start, so only that host fails (FR-020, research R11) |
+| `_OperationTask.params_source` | The input given to `run_operation`: the input shared by all hosts, or the per-host callable | `check_sendable` serializes it before any host starts when the input is shared by all hosts |
 
-The attributes `operation` and `connection` have public names but belong to a private
+The attributes `operation`, `connection`, `per_host` and `params_source` have public names but belong to a private
 class, so they can change with it.
 
 ### Stand-in subtasks

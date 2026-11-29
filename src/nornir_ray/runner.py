@@ -25,7 +25,7 @@ from nornir.core.task import AggregatedResult, Task
 from nornir.plugins.runners import AsyncioRunner, ThreadedRunner
 
 from nornir_ray import cluster
-from nornir_ray._nornir_adapter import RemoteTask
+from nornir_ray._nornir_adapter import RemoteTask, check_sendable
 from nornir_ray.errors import NoWorkerNodeError
 from nornir_ray.pool import WorkerPool
 from nornir_ray.relay import RunDispatcher
@@ -154,7 +154,14 @@ class RayRunner:
             raise
 
     def _start_run(self, task: Task, hosts: list[Host]) -> RunDispatcher:
-        """Merge the settings and connect at the first run; fill the pool and place the hosts."""
+        """Check the task can be sent, connect at the first run, fill the pool and place the hosts.
+
+        Raises:
+            TaskNotSerializableError: the task function or its parameters cannot be serialized;
+                no worker starts and no host runs
+
+        """
+        check_sendable(task)
         with self._lock:
             if self._closed:
                 msg = "this RayRunner is closed"
@@ -177,7 +184,7 @@ class RayRunner:
             if not pool.worker_ids:
                 raise NoWorkerNodeError(settings.role, settings.address)
             placement = pool.place(host.name for host in hosts)
-        return RunDispatcher(placement, settings.site_key)
+        return RunDispatcher(placement, settings.site_key, pool.mark_dead)
 
     @staticmethod
     def _configured_options(task: Task) -> dict[str, Any]:

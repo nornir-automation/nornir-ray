@@ -11,9 +11,11 @@ test can prove a task ran once per host and was never retried.
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 import time
 from collections.abc import AsyncIterator, Collection, Generator
+from pathlib import Path
 from typing import Any
 
 import ray
@@ -168,6 +170,33 @@ async def ablock(task: Task, seconds: float = 1.0) -> Result:
     """Wait `seconds` with `asyncio.sleep`, with no checkpoint."""
     await asyncio.sleep(seconds)
     return Result(host=task.host, result=seconds)
+
+
+def report_pid_then_block(task: Task, pid_dir: str, seconds: float = 3.0, count_as: str = "report_pid") -> Result:
+    """Record one call, write the worker's process ID to `<pid_dir>/<host>`, then block `seconds`.
+
+    A test reads the file to find, and kill, the worker process that runs the host.
+    """
+    ray.get(get_counter().record_call.remote(task.host.name, count_as))
+    path = Path(pid_dir) / task.host.name
+    partial = path.with_suffix(".tmp")
+    partial.write_text(str(os.getpid()))
+    partial.replace(path)
+    time.sleep(seconds)
+    return Result(host=task.host, result=os.getpid())
+
+
+async def areport_pid_then_block(
+    task: Task, pid_dir: str, seconds: float = 3.0, count_as: str = "report_pid"
+) -> Result:
+    """Async `report_pid_then_block`, waiting with `asyncio.sleep`."""
+    await get_counter().record_call.remote(task.host.name, count_as)
+    path = Path(pid_dir) / task.host.name
+    partial = path.with_suffix(".tmp")
+    partial.write_text(str(os.getpid()))
+    partial.replace(path)
+    await asyncio.sleep(seconds)
+    return Result(host=task.host, result=os.getpid())
 
 
 # Connections.

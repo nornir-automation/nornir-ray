@@ -17,6 +17,7 @@ from nornir.core.operations import _OperationTask
 from nornir.core.task import MultiResult, PartialResult, Result, Task
 from ray import cloudpickle
 
+from nornir_ray.errors import TaskNotSerializableError
 from nornir_ray.settings import HostSettings
 from nornir_ray.wire import OperationCall, TaskCall, task_qualname
 
@@ -45,6 +46,31 @@ def host_fingerprint(host: Host) -> str:
     the old sessions (data-model.md `HostSlot.fingerprint`).
     """
     return hashlib.blake2b(cloudpickle.dumps(detach_host(host))).hexdigest()
+
+
+# Serialization checks (research R11)
+
+
+def _check_serializable(task_name: str, value: Any) -> None:
+    """Raise `TaskNotSerializableError` when `value` cannot be serialized with `ray.cloudpickle`."""
+    try:
+        cloudpickle.dumps(value)
+    except Exception as error:  # any failure means the value cannot reach the workers
+        raise TaskNotSerializableError(task_name, f"{type(error).__name__}: {error}") from error
+
+
+def check_sendable(task: Task) -> None:
+    """Raise `TaskNotSerializableError` when `task` cannot be sent to the workers (FR-020).
+
+    For a plain task, the task function and its parameters are serialized. For an Operation,
+    the input shared by all hosts is serialized; an input built for each host is checked when
+    the host starts (`RemoteTask`), so only that host fails.
+    """
+    if isinstance(task, _OperationTask):
+        if not task.per_host:
+            _check_serializable(task.name, task.params_source)
+        return
+    _check_serializable(task.name, (task.task, task.params))
 
 
 # The driver-side stand-in task (research R2)
@@ -108,6 +134,8 @@ class RemoteTask(Task):
         """Build the host's call from `inner`, once `inner` selected its task and input, and put the relay in place."""
         self.params = self.inner.params
         operation = _operation_call(self.inner, host)
+        if operation is not None and isinstance(self.inner, _OperationTask) and self.inner.per_host:
+            _check_serializable(self.name, operation.input)
         call = TaskCall(
             host=detach_host(host),
             fingerprint=host_fingerprint(host),

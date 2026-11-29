@@ -652,3 +652,41 @@ using them. To unblock: free space in `/tmp/claude-1000`, or restart Claude Code
 Lint and format: not run, because the shell is unavailable.
 
 No new or modified tests in this chunk.
+
+## Chunk: Phase 7: User Story 5 - Clear failures, cancellation and deadlines (Priority: P2), first part (failures, worker death, tasks that cannot be serialized)
+
+| Task | Outcome | Reason when not done |
+|------|---------|----------------------|
+| T059 | ✅ done | |
+| T060 | ✅ done | |
+| T064 | ✅ done | |
+| T065 | ✅ done | |
+| T069 | ✅ done | |
+
+The phase has 11 unticked tasks, so this chunk took a cohesive first part. A later chunk takes the cancellation, deadline, abandon and worker retirement tasks (T061, T062, T063, T066, T067, T068).
+
+Decisions worth flagging:
+- The `/tmp` disk quota that blocked the previous attempt at this phase is resolved: `/tmp` had 14 GB free and `/tmp/ray` held 516 MB. Tests ran with the default `/tmp`, without an env file.
+- T059 tests passed before any code change: User Story 1 already sends task exceptions back with their type, and `RemoteTaskError` for exceptions that cannot be pickled. The tests were still added, as the task asks.
+- The serialization check (`check_sendable`) runs at the start of `RayRunner._start_run`, before connecting to Ray and before any worker starts. So a fresh runner whose first run fails this check has no workers (`worker_ids == ()`).
+- The reason in `TaskNotSerializableError` is `"<exception type>: <message>"` of the `cloudpickle` failure, for example `TypeError: cannot pickle '_thread.lock' object`.
+- `check_sendable` reads `_OperationTask.per_host` and `_OperationTask.params_source`. Both are listed in `dev/knowledge/nornir-private-api.md`.
+- `WorkerDiedError.node` is the node ID taken from the worker identity `<node_id>/<slot>`, not the node name.
+- `WorkerPool.mark_dead(identity, handle)` empties the slot only when it still holds that handle, so a run that started after the death and already refilled the slot keeps its new worker. During the run, other hosts assigned to the dead worker also fail with `WorkerDiedError`, because the run's `Placement` is fixed when the run starts.
+- The worker death test also covers the async path (parameter `async`), which T060 does not ask for, because T065 changes the async relay too. It uses the new simulated tasks `report_pid_then_block` and `areport_pid_then_block` in `tests/sim/tasks.py`.
+- Beyond what T064 asks, `test_unsendable.py` also tests an Operation input shared by all hosts that cannot be serialized, which T069 implements.
+
+Lint and format: `uv run ruff format` (64 files unchanged after one line fix), `uv run ruff check` passed, `uv run ruff format --check` passed, `uv run ty check` passed. Full suite: `uv run pytest -v` gave `382 passed in 90.40s (0:01:30)`.
+
+| Test id | Type (unit/integration/e2e) | Run command | Passed at (ISO 8601) | Environment context | Verbatim pass line |
+|---------|-----------------------------|-------------|----------------------|---------------------|--------------------|
+| tests/integration/test_failures.py::test_sync_failure_affects_only_its_host | integration | `uv run pytest -v --no-header -p no:cacheprovider` | 2026-11-29T21:14:16Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; full suite (382 passed) | `tests/integration/test_failures.py::test_sync_failure_affects_only_its_host PASSED [  8%]` |
+| tests/integration/test_failures.py::test_async_failure_affects_only_its_host | integration | `uv run pytest -v --no-header -p no:cacheprovider` | 2026-11-29T21:14:16Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; full suite (382 passed) | `tests/integration/test_failures.py::test_async_failure_affects_only_its_host PASSED [  8%]` |
+| tests/integration/test_failures.py::test_unpicklable_exception_arrives_as_remote_task_error | integration | `uv run pytest -v --no-header -p no:cacheprovider` | 2026-11-29T21:14:16Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; full suite (382 passed) | `tests/integration/test_failures.py::test_unpicklable_exception_arrives_as_remote_task_error PASSED [  8%]` |
+| tests/integration/test_unsendable.py::test_lock_in_parameters_fails_the_run_before_any_host_starts | integration | `uv run pytest -v --no-header -p no:cacheprovider` | 2026-11-29T21:14:16Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; full suite (382 passed) | `tests/integration/test_unsendable.py::test_lock_in_parameters_fails_the_run_before_any_host_starts PASSED [ 29%]` |
+| tests/integration/test_unsendable.py::test_lock_in_async_parameters_fails_the_run_before_any_host_starts | integration | `uv run pytest -v --no-header -p no:cacheprovider` | 2026-11-29T21:14:16Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; full suite (382 passed) | `tests/integration/test_unsendable.py::test_lock_in_async_parameters_fails_the_run_before_any_host_starts PASSED [ 29%]` |
+| tests/integration/test_unsendable.py::test_shared_operation_input_that_cannot_be_sent_fails_the_run | integration | `uv run pytest -v --no-header -p no:cacheprovider` | 2026-11-29T21:14:16Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; full suite (382 passed) | `tests/integration/test_unsendable.py::test_shared_operation_input_that_cannot_be_sent_fails_the_run PASSED [ 29%]` |
+| tests/integration/test_unsendable.py::test_per_host_operation_input_that_cannot_be_sent_fails_only_that_host | integration | `uv run pytest -v --no-header -p no:cacheprovider` | 2026-11-29T21:14:16Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; full suite (382 passed) | `tests/integration/test_unsendable.py::test_per_host_operation_input_that_cannot_be_sent_fails_only_that_host PASSED [ 30%]` |
+| tests/integration/test_unsendable.py::test_task_defined_in_main_runs_by_value | integration | `uv run pytest -v --no-header -p no:cacheprovider` | 2026-11-29T21:14:16Z | Python 3.14.6, Ray 2.60.1; subprocess `python -c` with its own local Ray | `tests/integration/test_unsendable.py::test_task_defined_in_main_runs_by_value PASSED [ 30%]` |
+| tests/integration/test_worker_death.py::test_killed_worker_fails_its_hosts_with_worker_died_error[sync] | integration | `uv run pytest -v --no-header -p no:cacheprovider` | 2026-11-29T21:14:16Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; full suite (382 passed); worker process killed with SIGKILL (Linux) | `tests/integration/test_worker_death.py::test_killed_worker_fails_its_hosts_with_worker_died_error[sync] PASSED [ 34%]` |
+| tests/integration/test_worker_death.py::test_killed_worker_fails_its_hosts_with_worker_died_error[async] | integration | `uv run pytest -v --no-header -p no:cacheprovider` | 2026-11-29T21:14:16Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; full suite (382 passed); worker process killed with SIGKILL (Linux) | `tests/integration/test_worker_death.py::test_killed_worker_fails_its_hosts_with_worker_died_error[async] PASSED [ 34%]` |
