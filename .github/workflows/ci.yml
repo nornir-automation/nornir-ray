@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: checks (Python ${{ matrix.python }}, Ray ${{ matrix.ray }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.14"]
+        ray: [lowest, latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install the package and the dev tools
+        run: uv sync --locked
+
+      - name: Select the lowest supported Ray
+        if: matrix.ray == 'lowest'
+        run: uv pip install "ray==2.60.1"
+
+      - name: Select the latest supported Ray
+        if: matrix.ray == 'latest'
+        run: uv pip install --upgrade "ray>=2.60.1,<3"
+
+      # --no-sync from here on keeps the Ray version selected above.
+      - name: Print the versions in use
+        run: >-
+          uv run --no-sync python -c
+          "import sys, ray, nornir.core; from importlib.metadata import version;
+          print('python', sys.version); print('ray', ray.__version__); print('nornir', version('nornir'))"
+
+      - name: Ruff
+        run: |
+          uv run --no-sync ruff check
+          uv run --no-sync ruff format --check
+
+      - name: Type check
+        run: uv run --no-sync ty check
+
+      - name: Tests
+        run: uv run --no-sync pytest
+
+  changelog:
+    name: changelog
+    if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'skip-changelog')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install the package and the dev tools
+        run: uv sync --locked
+
+      - name: Check for a changelog fragment
+        run: uv run towncrier check --compare-with origin/${{ github.base_ref }}

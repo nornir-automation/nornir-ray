@@ -34,6 +34,7 @@ Repository = "https://github.com/opsmill/nornir-ray"
 dev = [
     "pytest>=8.3",
     "ruff>=0.8",
+    "towncrier>=24.8",
     "ty>=0.0.1a11",
 ]
 
@@ -47,8 +48,8 @@ packages = ["src/nornir_ray"]
 [tool.ruff]
 line-length = 120
 target-version = "py310"
-# Installed by spec-kit and its extensions; not maintained in this repository.
-extend-exclude = [".specify", ".agents"]
+# Installed by spec-kit and its extensions, or spec-kit design documents; not maintained as code.
+extend-exclude = [".specify", ".agents", "specs"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
@@ -58,3 +59,45 @@ include = ["src", "tests"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Tests import the simulation helpers as `sim.*`.
+pythonpath = ["tests"]
+markers = [
+    "scale: tests that run 1,000 hosts or more (SC-003, SC-004)",
+]
+
+[tool.towncrier]
+directory = "changelog.d"
+filename = "CHANGELOG.md"
+start_string = "<!-- towncrier release notes start -->\n"
+title_format = "## [{version}](https://github.com/opsmill/nornir-ray/tree/v{version}) - {project_date}"
+issue_format = "[#{issue}](https://github.com/opsmill/nornir-ray/issues/{issue})"
+
+[[tool.towncrier.type]]
+directory = "added"
+name = "Added"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "changed"
+name = "Changed"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "deprecated"
+name = "Deprecated"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "removed"
+name = "Removed"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "fixed"
+name = "Fixed"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "security"
+name = "Security"
+showcontent = true

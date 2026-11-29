@@ -58,10 +58,10 @@ Nobody could be asked while writing this file, so these points were decided here
 
 **Purpose**: changelog tooling, CI workflow and test layout ([contracts/ci-and-changelog.md](contracts/ci-and-changelog.md), FR-026, FR-027)
 
-- [ ] T001 Add `towncrier` to the `dev` dependency group and the `[tool.towncrier]` configuration (directory `changelog.d`, file `CHANGELOG.md`, start marker, title and issue formats, types added/changed/deprecated/removed/fixed/security in that order) to `pyproject.toml`, as in [contracts/ci-and-changelog.md](contracts/ci-and-changelog.md); add `pythonpath = ["tests"]` and the `scale` marker to `[tool.pytest.ini_options]`; run `uv lock` to update `uv.lock`
-- [ ] T002 [P] Create `CHANGELOG.md` with a title and the line `<!-- towncrier release notes start -->`, and create `changelog.d/.gitkeep`
-- [ ] T003 [P] Create `.github/workflows/ci.yml` with job `checks` (matrix Python `3.10`/`3.14` × Ray `lowest`/`latest`, `fail-fast: false`, 30-minute timeout, steps 1 to 8 of the contract, `--no-sync` after the Ray selection) and job `changelog` (pull requests only, skipped with label `skip-changelog`, `towncrier check --compare-with origin/${{ github.base_ref }}`), as in [contracts/ci-and-changelog.md](contracts/ci-and-changelog.md)
-- [ ] T004 [P] Create the test layout: `tests/unit/__init__.py`, `tests/integration/__init__.py`, `tests/sim/__init__.py`; move `tests/test_package.py` to `tests/unit/test_package.py`
+- [X] T001 Add `towncrier` to the `dev` dependency group and the `[tool.towncrier]` configuration (directory `changelog.d`, file `CHANGELOG.md`, start marker, title and issue formats, types added/changed/deprecated/removed/fixed/security in that order) to `pyproject.toml`, as in [contracts/ci-and-changelog.md](contracts/ci-and-changelog.md); add `pythonpath = ["tests"]` and the `scale` marker to `[tool.pytest.ini_options]`; run `uv lock` to update `uv.lock`
+- [X] T002 [P] Create `CHANGELOG.md` with a title and the line `<!-- towncrier release notes start -->`, and create `changelog.d/.gitkeep`
+- [X] T003 [P] Create `.github/workflows/ci.yml` with job `checks` (matrix Python `3.10`/`3.14` × Ray `lowest`/`latest`, `fail-fast: false`, 30-minute timeout, steps 1 to 8 of the contract, `--no-sync` after the Ray selection) and job `changelog` (pull requests only, skipped with label `skip-changelog`, `towncrier check --compare-with origin/${{ github.base_ref }}`), as in [contracts/ci-and-changelog.md](contracts/ci-and-changelog.md)
+- [X] T004 [P] Create the test layout: `tests/unit/__init__.py`, `tests/integration/__init__.py`, `tests/sim/__init__.py`; move `tests/test_package.py` to `tests/unit/test_package.py`
 
 **Checkpoint**: `uv sync --locked`, `uv run ruff check`, `uv run ty check`, `uv run pytest` and `uv run towncrier check` run without error.
 
