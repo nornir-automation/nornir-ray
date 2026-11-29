@@ -623,3 +623,32 @@ Lint and format: `uv run ruff format` (61 files unchanged), `uv run ruff check -
 | tests/integration/test_unreachable.py::test_address_where_nothing_listens_fails_within_30_seconds[server] | integration | `uv run --env-file <file with RAY_TMPDIR=/home/ubuntu/.nrt and TMPDIR=/home/ubuntu/.nrt/py> pytest -v --no-header -p no:cacheprovider tests/unit/test_cluster_addresses.py tests/integration/test_settings_merge.py tests/integration/test_roles.py tests/integration/test_unreachable.py` | 2026-11-29T21:01:04Z | Python 3.14.6, uv venv, Ray 2.60.1; subprocess where Ray is not initialized; Linux `/proc` for the child-process check | `tests/integration/test_unreachable.py::test_address_where_nothing_listens_fails_within_30_seconds[server] PASSED [ 93%]` |
 | tests/integration/test_unreachable.py::test_address_where_nothing_listens_fails_within_30_seconds[worker] | integration | `uv run --env-file <file with RAY_TMPDIR=/home/ubuntu/.nrt and TMPDIR=/home/ubuntu/.nrt/py> pytest -v --no-header -p no:cacheprovider tests/unit/test_cluster_addresses.py tests/integration/test_settings_merge.py tests/integration/test_roles.py tests/integration/test_unreachable.py` | 2026-11-29T21:01:04Z | Python 3.14.6, uv venv, Ray 2.60.1; subprocess where Ray is not initialized; Linux `/proc` for the child-process check | `tests/integration/test_unreachable.py::test_address_where_nothing_listens_fails_within_30_seconds[worker] PASSED [ 96%]` |
 | tests/integration/test_unreachable.py::test_listener_that_is_not_ray_fails_within_connect_timeout | integration | `uv run --env-file <file with RAY_TMPDIR=/home/ubuntu/.nrt and TMPDIR=/home/ubuntu/.nrt/py> pytest -v --no-header -p no:cacheprovider tests/unit/test_cluster_addresses.py tests/integration/test_settings_merge.py tests/integration/test_roles.py tests/integration/test_unreachable.py` | 2026-11-29T21:01:04Z | Python 3.14.6, uv venv, Ray 2.60.1; subprocess where Ray is not initialized; Linux `/proc` for the child-process check | `tests/integration/test_unreachable.py::test_listener_that_is_not_ray_fails_within_connect_timeout PASSED [100%]` |
+
+## Chunk: Phase 7: User Story 5 - Clear failures, cancellation and deadlines (Priority: P2)
+
+| Task | Outcome | Reason when not done |
+|------|---------|----------------------|
+| T059 | ❌ blocked | The shell cannot run any command, so no test can be run (see below). |
+| T060 | ❌ blocked | Same reason as T059. |
+| T061 | ❌ blocked | Same reason as T059. |
+| T062 | ❌ blocked | Same reason as T059. |
+| T063 | ❌ blocked | Same reason as T059. |
+| T064 | ❌ blocked | Same reason as T059. |
+| T065 | ❌ blocked | Same reason as T059. |
+| T066 | ❌ blocked | Same reason as T059. |
+| T067 | ❌ blocked | Same reason as T059. |
+| T068 | ❌ blocked | Same reason as T059. |
+| T069 | ❌ blocked | Same reason as T059. |
+
+Decisions worth flagging: every shell command in this run, including `echo ok`, failed with
+"Disk quota used up" (EDQUOT) on the volume that holds `/tmp/claude-1000`, the directory where
+Claude Code writes command output. Because of that, no test could be run, no linter could be
+run and no commit could be made. Writing the tests and code without running them would break
+the local-pass policy and constitution principle III (each test must be seen to fail, then to
+pass), so this chunk wrote no code and ticked no task. The files in `/tmp/claude-1000` were not
+deleted, because they could not be listed and other Claude Code sessions on this machine may be
+using them. To unblock: free space in `/tmp/claude-1000`, or restart Claude Code with
+`CLAUDE_CODE_TMPDIR` set to a directory on another volume, then run this chunk again.
+Lint and format: not run, because the shell is unavailable.
+
+No new or modified tests in this chunk.
