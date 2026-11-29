@@ -13,6 +13,7 @@ from nornir_ray.errors import (
     WorkerDiedError,
 )
 from nornir_ray.results import RunLocation
+from nornir_ray.runner import RayRunner
 
 __version__ = version("nornir-ray")
 
@@ -21,6 +22,7 @@ __all__ = [
     "NornirRayError",
     "OperationTaskNotOnWorkerError",
     "RayClusterUnreachableError",
+    "RayRunner",
     "RemoteTaskError",
     "RunLocation",
     "RunnerSettingsError",

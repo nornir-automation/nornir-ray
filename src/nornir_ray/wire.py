@@ -7,6 +7,10 @@ on a worker cross the process boundary in a portable form (research R11):
 2. otherwise as an `ExceptionPayload`, rebuilt on the driver without calling the constructor
    (needed for Nornir exceptions whose constructor takes other arguments than the message);
 3. otherwise as `RemoteTaskError(type_name, message, host)`.
+
+`NornirSubTaskError` holds the worker's subtask and its results, which cannot travel. It
+travels as a `SubtaskErrorPayload` (the subtask's name and results) and is rebuilt on the
+driver around a `SubtaskName`; the relay then puts the driver's stand-in subtask in its place.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from nornir.core.configuration import Config
+from nornir.core.exceptions import NornirSubTaskError
 from nornir.core.inventory import Host
 from nornir.core.task import MultiResult, Result
 from ray import cloudpickle
@@ -78,8 +83,26 @@ class ExceptionPayload:
         return _qualified_name(self.module, self.qualname)
 
 
+@dataclass(frozen=True)
+class SubtaskErrorPayload:
+    """A `NornirSubTaskError`: the name of the subtask that failed, and its results."""
+
+    task_name: str
+    results: list[WireEntry]
+
+
+class SubtaskName:
+    """Stands for the failed subtask in a rebuilt `NornirSubTaskError` until the relay replaces it."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __repr__(self) -> str:
+        return self.name
+
+
 #: What an exception becomes on the wire.
-PortableException = BaseException | ExceptionPayload
+PortableException = BaseException | ExceptionPayload | SubtaskErrorPayload
 
 
 def _qualified_name(module: str, qualname: str) -> str:
@@ -137,6 +160,8 @@ def to_portable(error: BaseException | None, host: str) -> PortableException | N
     """Return `error` in a form that can be sent from a worker to the driver for `host`."""
     if error is None:
         return None
+    if isinstance(error, NornirSubTaskError):
+        return SubtaskErrorPayload(str(error.task), wire_results(error.result, host))
     if _survives_pickling(error):
         return error
     payload = _payload(error, host)
@@ -145,8 +170,14 @@ def to_portable(error: BaseException | None, host: str) -> PortableException | N
     return RemoteTaskError(_type_name(error), _message(error), host)
 
 
-def from_portable(portable: PortableException | None) -> BaseException | None:
-    """Return the exception that `to_portable` sent; `RemoteTaskError` when it cannot be rebuilt."""
+def from_portable(portable: PortableException | None, host: Host | None = None) -> BaseException | None:
+    """Return the exception that `to_portable` sent; `RemoteTaskError` when it cannot be rebuilt.
+
+    `host` is set on the results of a rebuilt `NornirSubTaskError`.
+    """
+    if isinstance(portable, SubtaskErrorPayload):
+        results = rebuild_results(portable.results, host, portable.task_name)
+        return NornirSubTaskError(task=SubtaskName(portable.task_name), result=results)
     if not isinstance(portable, ExceptionPayload):
         return portable
     try:
@@ -198,14 +229,14 @@ class WireResult:
             extra={key: value for key, value in vars(result).items() if key not in _RESULT_FIELDS},
         )
 
-    def to_result(self, host: Host) -> Result:
+    def to_result(self, host: Host | None) -> Result:
         result: Result = Result(
             host=host,
             result=self.result,
             changed=self.changed,
             diff=self.diff,
             failed=self.failed,
-            exception=from_portable(self.exception),
+            exception=from_portable(self.exception, host),
             severity_level=self.severity_level,
             **self.extra,
         )
@@ -237,7 +268,7 @@ def wire_results(results: MultiResult, host: str) -> list[WireEntry]:
     ]
 
 
-def rebuild_results(entries: list[WireEntry], host: Host, name: str) -> MultiResult:
+def rebuild_results(entries: list[WireEntry], host: Host | None, name: str) -> MultiResult:
     """Return the `MultiResult` named `name` that `wire_results` sent, with `host` on each result."""
     results = MultiResult(name)
     for entry in entries:

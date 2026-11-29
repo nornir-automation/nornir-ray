@@ -1,0 +1,189 @@
+"""`RayRunner`: the Nornir runner plugin named `ray` (contracts/public-api.md "`RayRunner`").
+
+The runner hands a `RemoteTask` to Nornir's own `ThreadedRunner`, so Nornir records the
+results, fires the top-level processor events, and applies cancellation and deadlines as with
+the built-in runner; the `RemoteTask` runs each host's task on the worker that serves the host
+(research R1).
+
+Creating a runner only checks the options given in code. The first run merges them with the
+Nornir configuration, connects to Ray and starts the workers; every run fills the empty worker
+slots before any host starts.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from collections.abc import Iterator
+from typing import Any
+
+from nornir.core.inventory import Host
+from nornir.core.plugins.runners import CancellationDepth
+from nornir.core.run import RunContext, RunOptions
+from nornir.core.task import AggregatedResult, Task
+from nornir.plugins.runners import ThreadedRunner
+
+from nornir_ray import cluster
+from nornir_ray._nornir_adapter import RemoteTask
+from nornir_ray.errors import NoWorkerNodeError
+from nornir_ray.pool import PoolSettings, WorkerPool
+from nornir_ray.relay import RunDispatcher
+from nornir_ray.settings import Role, RunnerSettings, check_role_address, merge_settings, validate_options
+
+logger = logging.getLogger(__name__)
+
+#: The name of the runner in the Nornir configuration (`runner.plugin`).
+PLUGIN_NAME = "ray"
+
+
+class RayRunner:
+    """Runs each host's Nornir task on a Ray cluster.
+
+    Arguments:
+        address: address of the Ray cluster, `host:port`; without it, role `both` uses or starts
+            a local Ray
+        role: `both`, `server` or `worker`; `both` without an address, `worker` with one
+        workers_per_node: worker processes started on each node
+        hosts_per_worker: hosts one worker runs at once
+        max_abandoned_calls: abandoned sync calls a worker may hold before it is replaced
+        per_host_timeout: seconds each host may run
+        timeout: seconds the whole run may take
+        connect_timeout: seconds to connect to the cluster in roles `server` and `worker`
+        worker_start_timeout: seconds to wait for a new worker to start
+        site_key: inventory data key that holds a host's site, in place of `ray.site`
+
+    Raises:
+        RunnerSettingsError: an option is unknown or has an invalid value
+
+    """
+
+    cancellation_depth: CancellationDepth = "checkpoint"
+    supports_background = True
+
+    def __init__(
+        self,
+        address: str | None = None,
+        role: Role | None = None,
+        workers_per_node: int | None = None,
+        hosts_per_worker: int | None = None,
+        max_abandoned_calls: int | None = None,
+        per_host_timeout: float | None = None,
+        timeout: float | None = None,
+        connect_timeout: float | None = None,
+        worker_start_timeout: float | None = None,
+        site_key: str | None = None,
+        **unknown: Any,
+    ) -> None:
+        given = {
+            "address": address,
+            "role": role,
+            "workers_per_node": workers_per_node,
+            "hosts_per_worker": hosts_per_worker,
+            "max_abandoned_calls": max_abandoned_calls,
+            "per_host_timeout": per_host_timeout,
+            "timeout": timeout,
+            "connect_timeout": connect_timeout,
+            "worker_start_timeout": worker_start_timeout,
+            "site_key": site_key,
+            **unknown,
+        }
+        self._options = validate_options(given, "code")
+        self.run_options = RunOptions(self._options.get("per_host_timeout"), self._options.get("timeout"))
+        self._lock = threading.Lock()
+        self._settings: RunnerSettings | None = None
+        self._pool: WorkerPool | None = None
+        self._connected = False
+        self._closed = False
+
+    @property
+    def options(self) -> dict[str, Any]:
+        """The options given in code, without those left unset."""
+        return dict(self._options)
+
+    @property
+    def settings(self) -> RunnerSettings | None:
+        """The merged settings, known from the first run on; `None` before it."""
+        return self._settings
+
+    @property
+    def worker_ids(self) -> tuple[str, ...]:
+        """The identities of the live workers of this runner's pool; empty before the first run."""
+        return () if self._pool is None else self._pool.worker_ids
+
+    def run(self, task: Task, hosts: list[Host]) -> AggregatedResult:
+        """Run `task` for each host on the Ray workers and return the results by host name."""
+        run = RunContext(task, hosts, self.run_options)
+        for _ in self.execute(task, hosts, run):
+            pass
+        return run.aggregated()
+
+    def execute(self, task: Task, hosts: list[Host], run: RunContext) -> Iterator[None]:
+        """Run the hosts on the Ray workers through Nornir's `ThreadedRunner` until each is recorded."""
+        if not hosts:
+            return
+        dispatcher = self._start_run(task, hosts)
+        remote = RemoteTask(task, dispatcher)
+        try:
+            yield from ThreadedRunner(num_workers=dispatcher.placement.total_slots).execute(remote, hosts, run)
+        except BaseException:
+            # Interrupted (Ctrl-C, exit) or failed outside the hosts: release the relay threads.
+            dispatcher.stop()
+            raise
+
+    def _start_run(self, task: Task, hosts: list[Host]) -> RunDispatcher:
+        """Merge the settings and connect at the first run; fill the pool and place the hosts."""
+        with self._lock:
+            if self._closed:
+                msg = "this RayRunner is closed"
+                raise RuntimeError(msg)
+            settings = self._settings
+            if settings is None:
+                settings = merge_settings(self._options, self._configured_options(task))
+                check_role_address(settings)
+                self._settings = settings
+            if not self._connected:
+                cluster.acquire(settings)
+                self._connected = True
+            pool = self._pool
+            if pool is None:
+                pool = self._pool = WorkerPool(
+                    PoolSettings(
+                        workers_per_node=settings.workers_per_node,
+                        hosts_per_worker=settings.hosts_per_worker,
+                        max_abandoned_calls=settings.max_abandoned_calls,
+                        worker_start_timeout=settings.worker_start_timeout,
+                    )
+                )
+            pool.fill(cluster.worker_nodes())
+            if not pool.worker_ids:
+                raise NoWorkerNodeError(settings.role, settings.address)
+            placement = pool.place(host.name for host in hosts)
+        return RunDispatcher(placement, settings.site_key)
+
+    @staticmethod
+    def _configured_options(task: Task) -> dict[str, Any]:
+        """Return `runner.options` of the Nornir configuration when it selects this runner."""
+        runner_config = task.nornir.config.runner
+        if runner_config.plugin != PLUGIN_NAME:
+            return {}
+        return dict(runner_config.options or {})
+
+    def close(self) -> None:
+        """Close the workers' sessions, kill the workers, and stop Ray if the runner started it.
+
+        Ray started by the runners stops when the last open runner of the process closes. Ray
+        that was running before the first run is never stopped. Calling `close()` again does
+        nothing.
+        """
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            pool, self._pool = self._pool, None
+            connected, self._connected = self._connected, False
+        try:
+            if pool is not None:
+                pool.close()
+        finally:
+            if connected:
+                cluster.release()

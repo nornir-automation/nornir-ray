@@ -36,6 +36,30 @@ the driver's host.
 `host_fingerprint(host)` uses only `detach_host` and `ray.cloudpickle`, no further
 private code.
 
+### `RemoteTask`
+
+`RemoteTask` is the task that Nornir's `ThreadedRunner` runs on the driver in place of
+the user's task (research R1 and R2 of `specs/001-runner-core`). It subclasses Nornir's
+`Task` and overrides hook methods that Nornir calls on every task.
+
+| Private hook of `Task` | What Nornir uses it for | What `RemoteTask` does with it |
+|------------------------|-------------------------|--------------------------------|
+| `_resolve_call(host, asynchronous)` | Called before the host's task begins and before `task_instance_started`, to prepare `task` and `params`. An Operation selects its platform task and builds its input here | Calls the same method on the user's task (`inner._resolve_call`), then builds the host's `TaskCall` and replaces `task` with the relay that sends the call to the host's worker |
+| `_aresolve_call(host)` | The same on the asynchronous path; by default it calls `_resolve_call` | Not overridden yet: the default calls `_resolve_call`. The asynchronous path comes with user story 2 |
+| `_check_result(result)` | Checks the top-level result of the host before it is recorded; an Operation runs its output check here | Not overridden yet. User story 2 sets `inner.host` and returns `inner._check_result(result)`, so the output check of an Operation runs on the driver |
+
+### Stand-in subtasks
+
+A subtask runs on the worker. When the worker reports that it started, the relay creates a
+stand-in subtask on the driver, so the processors receive the subtask hooks and partial
+results as with `ThreadedRunner` (research R12).
+
+| Private name | What Nornir uses it for | Why the adapter uses it |
+|--------------|-------------------------|-------------------------|
+| `Task._create_subtask` | Builds the subtask that `Task.run` starts: parent task, processors, severity level and the host's run state | Builds the stand-in with the same parent, processors and run state as a real subtask |
+| `Task._report` | Names a partial result after the task that reported it, calls `task_instance_progress` and publishes it to the run's stream, unless the host is already recorded | Reports a subtask's partial result through the stand-in, so it reaches processors and streams with the subtask's name |
+| `Task._host_state` | The run state of the host that the task runs for; `is_recorded()` tells whether the runner already recorded the host (deadline, cancellation) | Skips `subtask_instance_completed` when the host is already recorded, as `Task._finish` does |
+
 ## Gaps found so far
 
 | Gap | Private code used | Found in |

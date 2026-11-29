@@ -8,7 +8,7 @@ from typing import Any, cast
 
 import pytest
 from nornir.core.configuration import Config
-from nornir.core.exceptions import ConnectionModeMismatchError
+from nornir.core.exceptions import ConnectionModeMismatchError, NornirSubTaskError
 from nornir.core.inventory import Host
 from nornir.core.task import MultiResult, Result
 from ray import cloudpickle
@@ -17,6 +17,8 @@ from nornir_ray import RemoteTaskError, RunLocation
 from nornir_ray.wire import (
     ExceptionPayload,
     OperationCall,
+    SubtaskErrorPayload,
+    SubtaskName,
     TaskCall,
     WireFinal,
     WireMultiResult,
@@ -252,3 +254,25 @@ def test_results_with_a_nested_multi_result_round_trip() -> None:
     assert [item.result for item in nested] == ["in", 0, 1]
     assert nested.name == "inner"
     assert all(result.host is host for result in (rebuilt[0], rebuilt[2], *nested))
+
+
+def test_subtask_error_travels_as_the_subtask_name_and_its_results() -> None:
+    worker_host = Host(name="r1")
+    failed = Result(worker_host, result="boom", failed=True, exception=ValueError("boom"))
+    failed.name = "sub-fail"
+    subtask_results = MultiResult("sub-fail")
+    subtask_results.append(failed)
+    error = NornirSubTaskError(task=SubtaskName("sub-fail"), result=subtask_results)
+
+    portable = _round_trip(to_portable(error, "r1"))
+    assert isinstance(portable, SubtaskErrorPayload)
+    assert portable.task_name == "sub-fail"
+
+    driver_host = Host(name="r1")
+    rebuilt = from_portable(portable, driver_host)
+    assert isinstance(rebuilt, NornirSubTaskError)
+    assert str(rebuilt) == str(error)
+    assert rebuilt.task.name == "sub-fail"
+    assert rebuilt.result.name == "sub-fail"
+    assert rebuilt.result[0].host is driver_host
+    assert str(rebuilt.result[0].exception) == "boom"

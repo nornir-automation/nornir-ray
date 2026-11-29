@@ -26,9 +26,8 @@ dependencies = [
 Homepage = "https://opsmill.com"
 Repository = "https://github.com/opsmill/nornir-ray"
 
-# The runner entry point is added once the runner exists:
-# [project.entry-points."nornir.plugins.runners"]
-# ray = "nornir_ray:RayRunner"
+[project.entry-points."nornir.plugins.runners"]
+ray = "nornir_ray:RayRunner"
 
 [dependency-groups]
 dev = [
