@@ -1,54 +1,106 @@
-# Implementation ledger
+# Implementation report: 001-runner-core (Ray runner core)
 
-Base commit: 352ddfe29cf71d6b505a9ebe49bdbb891fb1465a
+- Feature: Ray runner core for Nornir (`RayRunner`)
+- Spec directory: `specs/001-runner-core`
+- Base commit: `352ddfe29cf71d6b505a9ebe49bdbb891fb1465a`
+- Head commit: `3ad2fab035c20d3e5cd363fa5b57fc6bc8809b81`
+- Status: DONE. Every task in `tasks.md` is ticked (77 of 77), every test has local-pass evidence, and a review ran in `command` mode.
+- Final full suite (Phase 9 chunk): `uv run pytest -v --no-header -p no:cacheprovider` gave `400 passed in 126.32s (0:02:06)`.
 
-## Chunk: Phase 1: Setup (shared infrastructure)
+## Chunk-by-chunk ledger
 
-| Task | Outcome | Reason when not done |
-|------|---------|----------------------|
-| T001 | ✅ done | |
-| T002 | ✅ done | |
-| T003 | ✅ done | |
-| T004 | ✅ done | |
+| Chunk | Tasks | ✅ / ⚠️ / ❌ | Commits |
+|-------|-------|-------------|---------|
+| Phase 1: Setup | 4 (T001 to T004) | 4 / 0 / 0 | `f4148b1` |
+| Phase 2 part 1: simulation helpers and Ray fixture | 6 (T005 to T010) | 6 / 0 / 0 | `7ae324d` |
+| Phase 2 part 2: errors, `RunLocation`, assignment and settings | 9 (T011 to T014, T018 to T021, T025) | 9 / 0 / 0 | `4ef7302` |
+| Phase 2 remaining: wire types, host adapter, private API boundary | 6 (T015 to T017, T022 to T024) | 6 / 0 / 0 | `56a8366` |
+| Phase 3 (User Story 1) part 1: worker protocol test and `TaskWorker` | 2 (T026, T031) | 2 / 0 / 0 | `ce9fe9d` |
+| Phase 3 (User Story 1) part 2: driver side, parity, streams, entry point, Ray lifetime | 11 | 11 / 0 / 0 | `9bacd5c` |
+| Phase 4 (User Story 2): async tasks and Operations | 9 | 9 / 0 / 0 | `f6a9146` |
+| Phase 5 (User Story 3): keep device sessions between runs | 5 | 5 / 0 / 0 | `9f5d994` |
+| Phase 6 (User Story 4): production cluster | 6 | 6 / 0 / 0 | `a7f8eda` |
+| Phase 7 (User Story 5), first attempt | 11 (T059 to T069) | 0 / 0 / 11 | `cfc8e54` (ledger only) |
+| Phase 7 (User Story 5) part 1: failures, worker death, tasks that cannot be serialized | 5 | 5 / 0 / 0 | `53ddc6b` |
+| Phase 7 (User Story 5) part 2: cancellation, deadlines, abandoned calls, worker retirement | 6 (T061 to T063, T066 to T068) | 6 / 0 / 0 | `ce42209` |
+| Phase 8 (User Story 6): where each host ran | 3 | 3 / 0 / 0 | `8f13107` |
+| Phase 9: polish and cross-cutting work | 5 | 5 / 0 / 0 | `648410c` |
+| Review | n/a | n/a | `3ad2fab` |
 
-Decisions worth flagging:
-- Added `specs` to ruff `extend-exclude` in `pyproject.toml`. Without it, `ruff format --check` fails on a Python block in `specs/001-runner-core/contracts/public-api.md`, which would fail CI step 6. The spec documents are design material, not code.
-- `towncrier>=24.8` is the lower bound in the `dev` group; `uv lock` resolved towncrier 26.9.0.
-- The phase checkpoint `uv run towncrier check` fails for now with "No new newsfragments found on this branch", because the feature fragment `changelog.d/+ray-runner.added.md` belongs to T073. The configuration was verified with `uv run towncrier build --draft --version 0.1.0` and a temporary fragment (removed afterwards), which rendered the release title, link and "Added" section.
-- The CI workflow cannot run locally; its YAML was parsed to confirm the two jobs `checks` and `changelog`. It runs on GitHub Actions once the branch is pushed.
+The first Phase 7 attempt blocked all 11 tasks, because every shell command failed with "Disk quota used up" on `/tmp/claude-1000`. The two later Phase 7 chunks completed the same 11 tasks.
 
-Lint and format: `uv run ruff check` passes, `uv run ruff format --check` passes (18 files), `uv run ty check` passes, `uv sync --locked` passes.
+Decisions flagged by each chunk:
+
+- Phase 1:
+  - `specs` was added to the ruff `extend-exclude`, because a Python block in `contracts/public-api.md` failed `ruff format --check`.
+  - The CI workflow could not run locally. Its YAML was parsed to confirm the jobs `checks` and `changelog`.
+- Phase 2 part 1:
+  - The async simulated connection `sim_async` is registered under `nornir.plugins.capability_connections`, not `nornir.plugins.connections` as T008 says, because Nornir 3.7.0b1 opens async connections only through that register.
+  - `SessionCounter` is a detached named actor, because a non-detached actor lost its records.
+  - Failed results are compared by the last line of the traceback.
+  - Two smoke-test modules that no task names were added: `tests/unit/test_sim_helpers.py` and `tests/integration/test_sim_ray.py`.
+- Phase 2 part 2:
+  - `RunnerSettingsError` takes an optional fourth argument `reason`.
+  - Address validation accepts any non-empty string, because Ray also accepts `ray://host:port` and `auto`.
+  - A host-level `ray` mapping replaces a group's whole mapping. Keys are not merged.
+- Phase 2 remaining:
+  - An exception travels as is only when a cloudpickle round trip gives back the same type. Otherwise it travels as `ExceptionPayload`, then as `RemoteTaskError` as a last resort.
+  - `detach_host` makes a shallow copy of the host.
+  - The fingerprint can differ between processes for inventory data that holds sets of strings. The only effect is that sessions are closed and opened again. This is not tested.
+- Phase 3 part 1:
+  - Ray 2.60.1 refuses `concurrency_groups` in `.options()`, so the `control` group is set in the `ray.remote` decorator. This differs from `contracts/worker-protocol.md`.
+  - The wire types gained `stdout`, `stderr`, `extra`, `WirePartial.name` and `WireMultiResult`.
+  - The worker forwards subtask events through a Nornir processor.
+- Phase 3 part 2:
+  - `NornirSubTaskError` travels as `SubtaskErrorPayload` and is rebuilt on the driver.
+  - `RayRunner.execute` stops the relays when the driver's run ends with an exception, so a process can exit during a long task.
+  - `runner.options` from the configuration are merged only when `runner.plugin` is `ray`.
+  - The read-only properties `options`, `settings` and `worker_ids` were added. They are not in `contracts/public-api.md`.
+  - Three more private Nornir names are used: `Task._create_subtask`, `Task._report` and `Task._host_state`. They are listed in `dev/knowledge/nornir-private-api.md`.
+- Phase 4:
+  - `nr.run_operation` returns a `RunStream` in Nornir 3.7.0b1, so the tests read results from the stream.
+  - Operation tasks are compared by qualified name. A registry lookup error on the worker counts as "task not on the worker".
+  - `aexecute` runs the first-run setup in `asyncio.to_thread`.
+- Phase 5:
+  - Fixed a defect outside the chunk's tasks: async connection plugins were never registered on the workers, because Ray sends `TaskWorker` by value.
+  - The pool registry key is `(workers_per_node, hosts_per_worker, max_abandoned_calls)`.
+  - Tests ran with `RAY_TMPDIR` on the home disk, because `/tmp` ran out of quota.
+- Phase 6:
+  - T058 needed no new code.
+  - Roles `server` and `worker` reuse an already initialized Ray only for the same address. Any other address raises `RunnerSettingsError`.
+  - The last `close()` calls `ray.shutdown()` only when the runners connected the process.
+  - The role was added to the pool key.
+  - The "not a node" reason is tested at unit level only.
+  - The `/proc` process check runs on Linux only.
+- Phase 7 part 1:
+  - The serialization check runs before Ray connects.
+  - `WorkerDiedError.node` holds the node ID.
+  - The tests cover the async path and shared Operation inputs, beyond what T060 and T064 ask.
+- Phase 7 part 2:
+  - A cancelled sync relay waits for the worker's final result with no time limit.
+  - T068 is implemented as "no run in progress uses the worker", which is stricter than counting the calls in flight.
+  - Before it retires a worker, the pool waits up to 5 seconds for the worker to close its sessions.
+- Phase 8:
+  - Only the driver side changed. The attribute name is `RAY_ATTRIBUTE`, set with `setattr`.
+  - The test checks that `ray` is absent only on hosts that never started, because of a cancellation race.
+- Phase 9:
+  - T077 found and fixed a defect: a local Ray started outside the main thread died when that thread ended. The fix is the `_LocalRayKeeper` thread.
+  - Not fixed, pending a decision: `RAY_ENABLE_UV_RUN_RUNTIME_ENV` set by the runner has no effect.
+  - `quickstart.md` scenario 4 is stricter than the spec about when `RunnerSettingsError` is raised.
+  - The README installs from a checkout.
+  - The quickstart hand checks for scenarios 1 to 5 are recorded with their outcomes.
+
+## Tasks not completed
+
+None. All 77 tasks in `tasks.md` are ticked.
+
+## Local-pass evidence
+
+401 test rows, copied from the ledger. All rows have a pass time, and no row is `MISSING` or deferred. One test id holds a newline (`test_scanner_finds_private_uses[import nornir.core.operations as ops\nops._OperationTask]`). The ledger split it over two rows, and this table merges them into one row. Its pass line is the second line that pytest printed.
 
 | Test id | Type (unit/integration/e2e) | Run command | Passed at (ISO 8601) | Environment context | Verbatim pass line |
 |---------|-----------------------------|-------------|----------------------|---------------------|--------------------|
 | tests/unit/test_package.py::test_package_exposes_version (moved from tests/test_package.py) | unit | `uv run pytest tests/unit/test_package.py -v` | 2026-11-29T19:56:37Z | Python 3.14.6, uv venv | `tests/unit/test_package.py::test_package_exposes_version PASSED` |
-
-## Chunk: Phase 2: Foundational (blocking prerequisites), part 1: Simulation helpers and Ray fixture
-
-Phase 2 has 21 unticked tasks, so this chunk takes its first sub-section (T005 to T010). The tests and the code of the pure modules (T011 to T025) are left for the next chunk.
-
-| Task | Outcome | Reason when not done |
-|------|---------|----------------------|
-| T005 | ✅ done | |
-| T006 | ✅ done | |
-| T007 | ✅ done | |
-| T008 | ✅ done | |
-| T009 | ✅ done | |
-| T010 | ✅ done | |
-
-Decisions worth flagging:
-- The async simulated connection is registered as `sim_async` under the entry-point group `nornir.plugins.capability_connections`, not under `nornir.plugins.connections` as T008 names. Nornir 3.7.0b1 opens async connections only through the capability register (`Host.aopen_connection`), and a name in both registers is rejected as ambiguous. The sync plugin stays `sim` under `nornir.plugins.connections`.
-- A broken session is marked from the driver with `sim.counter.mark_broken(host)`, which stores the mark in `SessionCounter`. The helpers `sim.connection.get_session` / `aget_session`, used by the tasks `use_connection` / `ause_connection`, then close the open session with the public `Host.close_connection` / `aclose_connection` and open a new one. A host data flag could not work, because the worker keeps its own copy of the host.
-- `SessionCounter` is a detached named actor in the namespace `nornir-ray-tests`, and each process keeps its handle. A non-detached named actor was destroyed when the handle that created it went out of scope, so the counter lost its records.
-- `sim.compare` compares a failed result whose `result` is a traceback by the traceback's last line (`ValueError: boom`). The frames name the files and lines of the process that ran the task, so they cannot match between local and remote runs.
-- Two smoke-test modules were added to show that the helpers work. `tests/unit/test_sim_helpers.py` runs without Ray. `tests/integration/test_sim_ray.py` runs on the session Ray and covers the counter, the sync and async connections, broken sessions, a Ray worker loading the simulated plugins, and the subprocess helper. No task in `tasks.md` names these modules.
-- `sim_entry_points` is a session `autouse` fixture, so Nornir finds the simulated plugins in every test. Only tests that request `ray_session` start Ray.
-- Each run in a comparison test needs its own `Nornir` object. A later run of the same object skips the hosts that failed in an earlier run (`on_failed=False`).
-
-Lint and format: `uv run ruff check` passes, `uv run ruff format --check` passes (27 files), `uv run ty check` passes.
-
-| Test id | Type (unit/integration/e2e) | Run command | Passed at (ISO 8601) | Environment context | Verbatim pass line |
-|---------|-----------------------------|-------------|----------------------|---------------------|--------------------|
 | tests/unit/test_sim_helpers.py::test_entry_points_advertise_the_simulated_connections | unit | `uv run pytest tests -v` | 2026-11-29T20:02:27Z | Python 3.14.6, Ray 2.60.1, uv venv | `tests/unit/test_sim_helpers.py::test_entry_points_advertise_the_simulated_connections PASSED [ 57%]` |
 | tests/unit/test_sim_helpers.py::test_render_entry_points_writes_empty_groups | unit | `uv run pytest tests -v` | 2026-11-29T20:02:27Z | Python 3.14.6, Ray 2.60.1, uv venv | `tests/unit/test_sim_helpers.py::test_render_entry_points_writes_empty_groups PASSED [ 64%]` |
 | tests/unit/test_sim_helpers.py::test_make_nornir_builds_hosts_groups_and_defaults | unit | `uv run pytest tests -v` | 2026-11-29T20:02:27Z | Python 3.14.6, Ray 2.60.1, uv venv | `tests/unit/test_sim_helpers.py::test_make_nornir_builds_hosts_groups_and_defaults PASSED [ 71%]` |
@@ -62,37 +114,6 @@ Lint and format: `uv run ruff check` passes, `uv run ruff format --check` passes
 | tests/integration/test_sim_ray.py::test_async_tasks_compare_equal_between_identical_runs | integration | `uv run pytest tests -v` | 2026-11-29T20:02:27Z | Python 3.14.6, Ray 2.60.1, session local Ray | `tests/integration/test_sim_ray.py::test_async_tasks_compare_equal_between_identical_runs PASSED [ 28%]` |
 | tests/integration/test_sim_ray.py::test_ray_worker_loads_the_simulated_plugins_and_reaches_the_counter | integration | `uv run pytest tests -v` | 2026-11-29T20:02:27Z | Python 3.14.6, Ray 2.60.1, session local Ray | `tests/integration/test_sim_ray.py::test_ray_worker_loads_the_simulated_plugins_and_reaches_the_counter PASSED [ 35%]` |
 | tests/integration/test_sim_ray.py::test_subprocess_sees_the_simulated_plugins | integration | `uv run pytest tests -v` | 2026-11-29T20:02:27Z | Python 3.14.6, Ray 2.60.1, subprocess with the session `PYTHONPATH` | `tests/integration/test_sim_ray.py::test_subprocess_sees_the_simulated_plugins PASSED [ 42%]` |
-
-## Chunk: Phase 2: Foundational (blocking prerequisites), part 2: errors, `RunLocation`, assignment and settings
-
-Phase 2 still had 15 unticked tasks, so this chunk takes the pure modules that do not depend on the Nornir adapter or the wire types: tests T011 to T014, code T018 to T021, and the package exports T025. The wire types, the adapter and the private-API boundary (T015, T016, T017, T022, T023, T024) are left for the next chunk.
-
-| Task | Outcome | Reason when not done |
-|------|---------|----------------------|
-| T011 | ✅ done | |
-| T012 | ✅ done | |
-| T013 | ✅ done | |
-| T014 | ✅ done | |
-| T018 | ✅ done | |
-| T019 | ✅ done | |
-| T020 | ✅ done | |
-| T021 | ✅ done | |
-| T025 | ✅ done | |
-
-Decisions worth flagging:
-- `RunnerSettingsError` takes a fourth, optional argument `reason` (default `"invalid value"`) besides the contract attributes `field`, `value` and `source`, so the message says why the value was refused. It is kept through pickle.
-- The "machine is not a node of the cluster" message is the constant `nornir_ray.errors.NOT_A_NODE_REASON`, passed as the `reason` of `RayClusterUnreachableError`. The cluster code (T032 and later) must use it.
-- `NoWorkerNodeError.address` accepts `None` (role `both` has no address); the message then names the local Ray.
-- `assign` raises `ValueError` when there are hosts but no worker, and returns `{}` when there are no hosts. A tie between scores goes to the greater worker identity, so the input order does not matter.
-- Settings API in `src/nornir_ray/settings.py`: `validate_options(options, source)` (one layer; rejects unknown names; `None` counts as not set), `merge_settings(code, config, environ=None)` (reads `os.environ` when `environ` is `None`), `check_role_address(settings)`, `HostSettings.from_host(host, site_key=None)`, and `OPTION_NAMES`. The runner (T036) calls `validate_options(..., "code")` at creation, then `merge_settings` and `check_role_address` at the first run.
-- Address validation accepts any non-empty string, not only `host:port`, because Ray also accepts forms such as `ray://host:port` and `auto`. An empty `RAY_ADDRESS` counts as unset.
-- Integer seconds are stored as `float`. `bool` is refused for every number field.
-- `HostSettings` converts a non-string site to `str`, and logs a warning and ignores the `ray` key when it is not a mapping. Nornir's `Host.get` returns the first `ray` mapping found (host, then groups, then defaults), so a host-level `ray` mapping replaces a group's whole mapping; keys are not merged.
-
-Lint and format: `uv run ruff check` passes, `uv run ruff format --check` passes (35 files), `uv run ty check` passes.
-
-| Test id | Type (unit/integration/e2e) | Run command | Passed at (ISO 8601) | Environment context | Verbatim pass line |
-|---------|-----------------------------|-------------|----------------------|---------------------|--------------------|
 | tests/unit/test_errors.py::test_error_derives_from_base[TaskNotSerializableError] | unit | `uv run pytest tests/unit/test_errors.py tests/unit/test_results.py tests/unit/test_assignment.py tests/unit/test_settings.py -v` | 2026-11-29T20:06:32Z | Python 3.14.6, uv venv, no Ray | `tests/unit/test_errors.py::test_error_derives_from_base[TaskNotSerializableError] PASSED [  0%]` |
 | tests/unit/test_errors.py::test_error_derives_from_base[RayClusterUnreachableError] | unit | `uv run pytest tests/unit/test_errors.py tests/unit/test_results.py tests/unit/test_assignment.py tests/unit/test_settings.py -v` | 2026-11-29T20:06:32Z | Python 3.14.6, uv venv, no Ray | `tests/unit/test_errors.py::test_error_derives_from_base[RayClusterUnreachableError] PASSED [  1%]` |
 | tests/unit/test_errors.py::test_error_derives_from_base[WorkerDiedError] | unit | `uv run pytest tests/unit/test_errors.py tests/unit/test_results.py tests/unit/test_assignment.py tests/unit/test_settings.py -v` | 2026-11-29T20:06:32Z | Python 3.14.6, uv venv, no Ray | `tests/unit/test_errors.py::test_error_derives_from_base[WorkerDiedError] PASSED [  1%]` |
@@ -266,29 +287,6 @@ Lint and format: `uv run ruff check` passes, `uv run ruff format --check` passes
 | tests/unit/test_settings.py::test_site_key_missing_gives_none | unit | `uv run pytest tests/unit/test_errors.py tests/unit/test_results.py tests/unit/test_assignment.py tests/unit/test_settings.py -v` | 2026-11-29T20:06:32Z | Python 3.14.6, uv venv, no Ray | `tests/unit/test_settings.py::test_site_key_missing_gives_none PASSED     [ 98%]` |
 | tests/unit/test_settings.py::test_unknown_keys_under_ray_are_logged_and_ignored | unit | `uv run pytest tests/unit/test_errors.py tests/unit/test_results.py tests/unit/test_assignment.py tests/unit/test_settings.py -v` | 2026-11-29T20:06:32Z | Python 3.14.6, uv venv, no Ray | `tests/unit/test_settings.py::test_unknown_keys_under_ray_are_logged_and_ignored PASSED [ 99%]` |
 | tests/unit/test_settings.py::test_known_keys_log_nothing | unit | `uv run pytest tests/unit/test_errors.py tests/unit/test_results.py tests/unit/test_assignment.py tests/unit/test_settings.py -v` | 2026-11-29T20:06:32Z | Python 3.14.6, uv venv, no Ray | `tests/unit/test_settings.py::test_known_keys_log_nothing PASSED          [100%]` |
-
-## Chunk: Phase 2: Foundational (blocking prerequisites), remaining tasks (wire types, host adapter, private API boundary)
-
-| Task | Outcome | Reason when not done |
-|------|---------|----------------------|
-| T015 | ✅ done | |
-| T016 | ✅ done | |
-| T017 | ✅ done | |
-| T022 | ✅ done | |
-| T023 | ✅ done | |
-| T024 | ✅ done | |
-
-Decisions worth flagging:
-- `RemoteTaskError.type_name` holds the qualified name of the exception type (`module.QualName`, or only `QualName` for built-in exceptions), so the driver can tell apart two types with the same class name.
-- An exception travels "as is" only when a cloudpickle round trip on the worker gives back the same type. Otherwise the worker builds an `ExceptionPayload` (module, qualified name, `args`, `__dict__`, message, host) and checks that it rebuilds locally. If that fails too, it sends `RemoteTaskError`. On the driver, a payload whose type cannot be imported also becomes `RemoteTaskError`.
-- `TaskCall` is a keyword-only frozen dataclass, so `call_id` (a `uuid4` hex default) can sit last while keeping the data-model field names.
-- `detach_host` uses `copy.copy(host)`, so the copy shares the inventory data (groups, defaults, data dicts) with the driver's host, and then empties `connections` and the three private session caches. Group objects are not detached: in Nornir 3.7.0b1, groups do not hold sessions in normal use.
-- The boundary scanner (T017) flags any `x._name` access where `x` is not `self` or `cls`, any private part in a `nornir` import, and `getattr`/`setattr`/`hasattr`/`delattr` called with a private string name. Code outside the adapter cannot use `obj._name` even on `nornir_ray` objects.
-- The fingerprint depends on cloudpickle output. Inventory data holding sets of strings could give different fingerprints in different processes because of hash randomization. The only effect is that the sessions are closed and opened again. Not tested.
-Lint and format: `uv run ruff check` no issues; `uv run ruff format --check` 40 files already formatted; `uv run ty check` all checks passed. Full suite: `uv run pytest` 235 passed.
-
-| Test id | Type (unit/integration/e2e) | Run command | Passed at (ISO 8601) | Environment context | Verbatim pass line |
-|---------|-----------------------------|-------------|----------------------|---------------------|--------------------|
 | tests/unit/test_wire.py::test_task_call_gets_a_uuid4_hex_call_id | unit | `uv run pytest tests/unit/test_wire.py tests/unit/test_adapter.py tests/unit/test_private_api_boundary.py -v` | 2026-11-29T20:10:27Z | Python 3.14.6, uv venv, no Ray started | `tests/unit/test_wire.py::test_task_call_gets_a_uuid4_hex_call_id PASSED  [  2%]` |
 | tests/unit/test_wire.py::test_task_call_round_trip | unit | `uv run pytest tests/unit/test_wire.py tests/unit/test_adapter.py tests/unit/test_private_api_boundary.py -v` | 2026-11-29T20:10:27Z | Python 3.14.6, uv venv, no Ray started | `tests/unit/test_wire.py::test_task_call_round_trip PASSED                [  4%]` |
 | tests/unit/test_wire.py::test_operation_call_round_trip_inside_a_task_call | unit | `uv run pytest tests/unit/test_wire.py tests/unit/test_adapter.py tests/unit/test_private_api_boundary.py -v` | 2026-11-29T20:10:27Z | Python 3.14.6, uv venv, no Ray started | `tests/unit/test_wire.py::test_operation_call_round_trip_inside_a_task_call PASSED [  6%]` |
@@ -328,8 +326,7 @@ Lint and format: `uv run ruff check` no issues; `uv run ruff format --check` 40 
 | tests/unit/test_private_api_boundary.py::test_scanner_finds_private_uses[import nornir.core._private] | unit | `uv run pytest tests/unit/test_wire.py tests/unit/test_adapter.py tests/unit/test_private_api_boundary.py -v` | 2026-11-29T20:10:27Z | Python 3.14.6, uv venv, no Ray started | `tests/unit/test_private_api_boundary.py::test_scanner_finds_private_uses[import nornir.core._private] PASSED [ 77%]` |
 | tests/unit/test_private_api_boundary.py::test_scanner_finds_private_uses[host._opening = {}] | unit | `uv run pytest tests/unit/test_wire.py tests/unit/test_adapter.py tests/unit/test_private_api_boundary.py -v` | 2026-11-29T20:10:27Z | Python 3.14.6, uv venv, no Ray started | `tests/unit/test_private_api_boundary.py::test_scanner_finds_private_uses[host._opening = {}] PASSED [ 79%]` |
 | tests/unit/test_private_api_boundary.py::test_scanner_finds_private_uses[value = task.host._async_connections] | unit | `uv run pytest tests/unit/test_wire.py tests/unit/test_adapter.py tests/unit/test_private_api_boundary.py -v` | 2026-11-29T20:10:27Z | Python 3.14.6, uv venv, no Ray started | `tests/unit/test_private_api_boundary.py::test_scanner_finds_private_uses[value = task.host._async_connections] PASSED [ 81%]` |
-| tests/unit/test_private_api_boundary.py::test_scanner_finds_private_uses[import nornir.core.operations as ops | unit | `uv run pytest tests/unit/test_wire.py tests/unit/test_adapter.py tests/unit/test_private_api_boundary.py -v` | 2026-11-29T20:10:27Z | Python 3.14.6, uv venv, no Ray started | `tests/unit/test_private_api_boundary.py::test_scanner_finds_private_uses[import nornir.core.operations as ops` |
-| ops._OperationTask] | unit | `uv run pytest tests/unit/test_wire.py tests/unit/test_adapter.py tests/unit/test_private_api_boundary.py -v` | 2026-11-29T20:10:27Z | Python 3.14.6, uv venv, no Ray started | `ops._OperationTask] PASSED [ 83%]` |
+| tests/unit/test_private_api_boundary.py::test_scanner_finds_private_uses[import nornir.core.operations as ops\nops._OperationTask] | unit | `uv run pytest tests/unit/test_wire.py tests/unit/test_adapter.py tests/unit/test_private_api_boundary.py -v` | 2026-11-29T20:10:27Z | Python 3.14.6, uv venv, no Ray started | `ops._OperationTask] PASSED [ 83%]` |
 | tests/unit/test_private_api_boundary.py::test_scanner_finds_private_uses[getattr(host, '_opening')] | unit | `uv run pytest tests/unit/test_wire.py tests/unit/test_adapter.py tests/unit/test_private_api_boundary.py -v` | 2026-11-29T20:10:27Z | Python 3.14.6, uv venv, no Ray started | `tests/unit/test_private_api_boundary.py::test_scanner_finds_private_uses[getattr(host, '_opening')] PASSED [ 85%]` |
 | tests/unit/test_private_api_boundary.py::test_scanner_finds_private_uses[setattr(host, '_capability_connections', {})] | unit | `uv run pytest tests/unit/test_wire.py tests/unit/test_adapter.py tests/unit/test_private_api_boundary.py -v` | 2026-11-29T20:10:27Z | Python 3.14.6, uv venv, no Ray started | `tests/unit/test_private_api_boundary.py::test_scanner_finds_private_uses[setattr(host, '_capability_connections', {})] PASSED [ 87%]` |
 | tests/unit/test_private_api_boundary.py::test_scanner_accepts_public_uses[from nornir.core.inventory import Host] | unit | `uv run pytest tests/unit/test_wire.py tests/unit/test_adapter.py tests/unit/test_private_api_boundary.py -v` | 2026-11-29T20:10:27Z | Python 3.14.6, uv venv, no Ray started | `tests/unit/test_private_api_boundary.py::test_scanner_accepts_public_uses[from nornir.core.inventory import Host] PASSED [ 89%]` |
@@ -338,33 +335,6 @@ Lint and format: `uv run ruff check` no issues; `uv run ruff format --check` 40 
 | tests/unit/test_private_api_boundary.py::test_scanner_accepts_public_uses[value.__class__] | unit | `uv run pytest tests/unit/test_wire.py tests/unit/test_adapter.py tests/unit/test_private_api_boundary.py -v` | 2026-11-29T20:10:27Z | Python 3.14.6, uv venv, no Ray started | `tests/unit/test_private_api_boundary.py::test_scanner_accepts_public_uses[value.__class__] PASSED [ 95%]` |
 | tests/unit/test_private_api_boundary.py::test_scanner_accepts_public_uses[from ._local import thing] | unit | `uv run pytest tests/unit/test_wire.py tests/unit/test_adapter.py tests/unit/test_private_api_boundary.py -v` | 2026-11-29T20:10:27Z | Python 3.14.6, uv venv, no Ray started | `tests/unit/test_private_api_boundary.py::test_scanner_accepts_public_uses[from ._local import thing] PASSED [ 97%]` |
 | tests/unit/test_private_api_boundary.py::test_scanner_accepts_public_uses[getattr(host, 'name')] | unit | `uv run pytest tests/unit/test_wire.py tests/unit/test_adapter.py tests/unit/test_private_api_boundary.py -v` | 2026-11-29T20:10:27Z | Python 3.14.6, uv venv, no Ray started | `tests/unit/test_private_api_boundary.py::test_scanner_accepts_public_uses[getattr(host, 'name')] PASSED [100%]` |
-
-## Chunk: Phase 3: User Story 1 - Run an existing sync task on Ray with no setup (Priority: P1), part 1: worker protocol test and `TaskWorker`
-
-Phase 3 has 13 unticked tasks across about 12 files, so this chunk takes one module and its contract test: T026 (worker protocol test) and T031 (`TaskWorker`, sync path). The other test tasks (T027 to T030) and the driver side (T032 to T038) are left for the next chunks.
-
-| Task | Outcome | Reason when not done |
-|------|---------|----------------------|
-| T026 | ✅ done | |
-| T031 | ✅ done | |
-
-Decisions worth flagging:
-- Ray 2.60.1 refuses `concurrency_groups` in `.options()` (`ValueError: Setting 'concurrency_groups' is not supported in '.options()'`). The `control` group (16 threads) is set in the `ray.remote` decorator of `TaskWorker` instead. `contracts/worker-protocol.md` "Actor creation" and T033 list it in `.options()`; T033 must leave it out. The typed overloads of `ray.remote` do not list `concurrency_groups`, so `worker.py` wraps the call in `_actor_class` with one `ty: ignore`.
-- The wire types were extended so the worker can send what `ThreadedRunner` records (constitution principle I), with defaults that keep existing callers working:
-  - `WireResult` gained `stdout`, `stderr` and `extra` (attributes a task sets with `Result(**kwargs)`, such as `session_id` in `sim.tasks.use_connection`);
-  - `WirePartial` gained `name`, the task or subtask that reported it;
-  - `WireMultiResult`, `wire_results` and `rebuild_results` carry a subtask's nested `MultiResult`; `WireFinal.results` and `WireSubtaskCompleted.results` are now lists of `WireResult | WireMultiResult`.
-- The worker forwards subtask events and partial results with a Nornir processor (`_EventForwarder`) attached to a worker-side `Nornir` object that holds only the call's host, its groups and its defaults, with the driver's `Config`. Only public Nornir hooks are used (`subtask_instance_started`, `subtask_instance_completed`, `task_instance_progress`). Partial results of subtasks are forwarded too, as `ThreadedRunner` publishes them; the driver can tell which subtask reported one from the order of the subtask start and completion events.
-- The worker calls `ConnectionPluginRegister.auto_register()` and `CapabilityConnectionPluginRegister.auto_register()` when it starts, because tasks on the worker run outside `InitNornir`.
-- A call with `asynchronous=True` or an Operation ends with a failed `WireFinal` holding `NotImplementedError` until User Story 2 adds those paths.
-- The kept `HostSlot` stores the call's fingerprint but does not compare it yet. The comparison and the close of old sessions belong to User Story 3, as decided in `tasks.md`.
-- `close()` closes sessions with the sync `Host.close_connections()` on the worker's thread pool and logs a failure per host without stopping. Closing async sessions comes with User Story 2.
-- New simulated tasks `nested_subtasks` and `anested_subtasks` in `tests/sim/tasks.py`, used to check nested subtask results against `ThreadedRunner`.
-
-Lint and format: `uv run ruff format` 42 files left unchanged; `uv run ruff check` no issues; `uv run ty check` all checks passed. Full suite: `uv run pytest` 253 passed.
-
-| Test id | Type (unit/integration/e2e) | Run command | Passed at (ISO 8601) | Environment context | Verbatim pass line |
-|---------|-----------------------------|-------------|----------------------|---------------------|--------------------|
 | tests/integration/test_worker.py::test_ready_reports_the_worker_and_its_node | integration | `uv run pytest -p no:cacheprovider -v tests/integration/test_worker.py tests/unit/test_wire.py` | 2026-11-29T20:15:57Z | Python 3.14.6, uv venv, Ray 2.60.1 local session Ray (`ray_session` fixture) | `tests/integration/test_worker.py::test_ready_reports_the_worker_and_its_node PASSED [  3%]` |
 | tests/integration/test_worker.py::test_run_streams_exactly_one_final_with_the_result_and_location | integration | `uv run pytest -p no:cacheprovider -v tests/integration/test_worker.py tests/unit/test_wire.py` | 2026-11-29T20:15:57Z | Python 3.14.6, uv venv, Ray 2.60.1 local session Ray (`ray_session` fixture) | `tests/integration/test_worker.py::test_run_streams_exactly_one_final_with_the_result_and_location PASSED [  7%]` |
 | tests/integration/test_worker.py::test_partial_results_stream_in_order_before_the_final | integration | `uv run pytest -p no:cacheprovider -v tests/integration/test_worker.py tests/unit/test_wire.py` | 2026-11-29T20:15:57Z | Python 3.14.6, uv venv, Ray 2.60.1 local session Ray (`ray_session` fixture) | `tests/integration/test_worker.py::test_partial_results_stream_in_order_before_the_final PASSED [ 10%]` |
@@ -382,40 +352,6 @@ Lint and format: `uv run ruff format` 42 files left unchanged; `uv run ruff chec
 | tests/unit/test_wire.py::test_wire_result_keeps_stdout_stderr_and_extra_attributes | unit | `uv run pytest -p no:cacheprovider -v tests/integration/test_worker.py tests/unit/test_wire.py` | 2026-11-29T20:15:57Z | Python 3.14.6, uv venv, no Ray started | `tests/unit/test_wire.py::test_wire_result_keeps_stdout_stderr_and_extra_attributes PASSED [ 92%]` |
 | tests/unit/test_wire.py::test_wire_partial_keeps_the_name_of_the_task_that_reported_it | unit | `uv run pytest -p no:cacheprovider -v tests/integration/test_worker.py tests/unit/test_wire.py` | 2026-11-29T20:15:57Z | Python 3.14.6, uv venv, no Ray started | `tests/unit/test_wire.py::test_wire_partial_keeps_the_name_of_the_task_that_reported_it PASSED [ 96%]` |
 | tests/unit/test_wire.py::test_results_with_a_nested_multi_result_round_trip | unit | `uv run pytest -p no:cacheprovider -v tests/integration/test_worker.py tests/unit/test_wire.py` | 2026-11-29T20:15:57Z | Python 3.14.6, uv venv, no Ray started | `tests/unit/test_wire.py::test_results_with_a_nested_multi_result_round_trip PASSED [100%]` |
-
-## Chunk: Phase 3: User Story 1 - Run an existing sync task on Ray with no setup (Priority: P1), part 2: driver side, parity, streams, entry point and Ray lifetime
-
-The phase had 11 unticked tasks. They are tightly coupled (each test task needs the runner, the pool, the relay and `RemoteTask` together), so this chunk takes all of them, which finishes Phase 3.
-
-| Task | Outcome | Reason when not done |
-|------|---------|----------------------|
-| T027 | ✅ done | |
-| T028 | ✅ done | |
-| T029 | ✅ done | |
-| T030 | ✅ done | |
-| T032 | ✅ done | |
-| T033 | ✅ done | |
-| T034 | ✅ done | |
-| T035 | ✅ done | |
-| T036 | ✅ done | |
-| T037 | ✅ done | |
-| T038 | ✅ done | |
-
-Decisions worth flagging:
-- `NornirSubTaskError` could not cross from the worker to the driver: it holds the worker's subtask, whose `Nornir` object and processors cannot be pickled, so the failing-subtask parity case received `RemoteTaskError` instead. `wire.py` now sends it as `SubtaskErrorPayload` (subtask name and results) and rebuilds a `NornirSubTaskError` on the driver; the relay replaces its `task` with the driver's stand-in subtask of the same name. New unit test in `tests/unit/test_wire.py` and a parity check in `tests/integration/test_sync_parity.py`.
-- Process exit during a run: Python joins the thread-pool threads of `ThreadedRunner` (where the relays run) before it calls `atexit` handlers, and on Python 3.14 the main thread is not marked stopped until after that join. A relay waiting for a long task would therefore hold the exit until the task ends. `RayRunner.execute` now catches any exception that ends the run on the driver (`KeyboardInterrupt`, `SystemExit`, an error outside the hosts), tells the relays of that run to stop (`RunDispatcher.stop()`), and re-raises; each relay then fails its host with `RunInterruptedError` within 0.2 seconds, and the exit stops owned Ray. The T030 exit scenario sends SIGINT to the script during a 60-second task. A script that exits from another thread while a run is in progress still waits for the run, as with `ThreadedRunner`.
-- Options in the Nornir configuration (`runner.options`) are merged only when `runner.plugin` is `ray`. Options written for another runner (for example `num_workers` for `threaded`) are not read when `RayRunner` is set with `nr.with_runner`, so they do not raise `RunnerSettingsError`.
-- `RayRunner(**unknown)` accepts unknown keyword arguments so that an unknown option raises `RunnerSettingsError` (T029) instead of `TypeError`. `role` is typed `Role | None`.
-- Internal read-only properties added to `RayRunner` for tests and diagnostics: `options` (code options that are set), `settings` (merged settings after the first run) and `worker_ids`. They are not in `contracts/public-api.md`.
-- `cluster.acquire` raises `NotImplementedError` for roles `server` and `worker`; User Story 4 adds them. When no worker of the pool starts, the run raises `NoWorkerNodeError` before any host starts.
-- The pool is not shared between runners yet (that is T052, User Story 3): each `RayRunner` starts its own `workers_per_node` workers, and `close()` closes their sessions and kills them.
-- Stand-in subtasks use three more private Nornir names, listed in `dev/knowledge/nornir-private-api.md` with the `RemoteTask` hooks: `Task._create_subtask`, `Task._report` and `Task._host_state`. They live in `_nornir_adapter.py` as `start_stand_in_subtask`, `report_subtask_partial` and `complete_stand_in_subtask`, which `relay.py` calls. `RemoteTask` gets the relay through a `Dispatcher` protocol, so the adapter does not import `relay.py`.
-- No changelog fragment yet: plan step 10 adds `changelog.d/+ray-runner.added.md`.
-
-Lint and format: `uv run ruff format` all files formatted; `uv run ruff check` no issues; `uv run ty check` all checks passed. Full suite: `uv run pytest` 294 passed.
-
-| Test id | Type (unit/integration/e2e) | Run command | Passed at (ISO 8601) | Environment context | Verbatim pass line |
-|---------|-----------------------------|-------------|----------------------|---------------------|--------------------|
 | tests/integration/test_entry_point.py::test_the_entry_point_named_ray_is_ray_runner | integration | `uv run pytest -p no:cacheprovider -v tests/integration/test_entry_point.py tests/integration/test_sync_parity.py tests/integration/test_streams.py tests/integration/test_lifecycle.py tests/unit/test_wire.py tests/unit/test_private_api_boundary.py` | 2026-11-29T20:28:57Z | Python 3.14.6, uv venv, Ray 2.60.1 local session Ray (`ray_session` fixture) | `tests/integration/test_entry_point.py::test_the_entry_point_named_ray_is_ray_runner PASSED [  1%]` |
 | tests/integration/test_entry_point.py::test_runner_configuration_builds_a_ray_runner_with_its_options | integration | `uv run pytest -p no:cacheprovider -v tests/integration/test_entry_point.py tests/integration/test_sync_parity.py tests/integration/test_streams.py tests/integration/test_lifecycle.py tests/unit/test_wire.py tests/unit/test_private_api_boundary.py` | 2026-11-29T20:28:57Z | Python 3.14.6, uv venv, Ray 2.60.1 local session Ray (`ray_session` fixture) | `tests/integration/test_entry_point.py::test_runner_configuration_builds_a_ray_runner_with_its_options PASSED [  2%]` |
 | tests/integration/test_entry_point.py::test_with_runner_runs_on_ray | integration | `uv run pytest -p no:cacheprovider -v tests/integration/test_entry_point.py tests/integration/test_sync_parity.py tests/integration/test_streams.py tests/integration/test_lifecycle.py tests/unit/test_wire.py tests/unit/test_private_api_boundary.py` | 2026-11-29T20:28:57Z | Python 3.14.6, uv venv, Ray 2.60.1 local session Ray (`ray_session` fixture) | `tests/integration/test_entry_point.py::test_with_runner_runs_on_ray PASSED [  3%]` |
@@ -459,39 +395,6 @@ Lint and format: `uv run ruff format` all files formatted; `uv run ruff check` n
 | tests/unit/test_private_api_boundary.py::test_module_outside_the_adapter_uses_no_private_nornir_code[runner.py] | unit | `uv run pytest -p no:cacheprovider -v tests/integration/test_entry_point.py tests/integration/test_sync_parity.py tests/integration/test_streams.py tests/integration/test_lifecycle.py tests/unit/test_wire.py tests/unit/test_private_api_boundary.py` | 2026-11-29T20:28:57Z | Python 3.14.6, uv venv, no Ray started | `tests/unit/test_private_api_boundary.py::test_module_outside_the_adapter_uses_no_private_nornir_code[runner.py] PASSED [ 75%]` |
 | tests/unit/test_private_api_boundary.py::test_module_outside_the_adapter_uses_no_private_nornir_code[wire.py] | unit | `uv run pytest -p no:cacheprovider -v tests/integration/test_entry_point.py tests/integration/test_sync_parity.py tests/integration/test_streams.py tests/integration/test_lifecycle.py tests/unit/test_wire.py tests/unit/test_private_api_boundary.py` | 2026-11-29T20:28:57Z | Python 3.14.6, uv venv, no Ray started | `tests/unit/test_private_api_boundary.py::test_module_outside_the_adapter_uses_no_private_nornir_code[wire.py] PASSED [ 78%]` |
 | tests/unit/test_private_api_boundary.py::test_each_private_name_of_the_adapter_is_listed | unit | `uv run pytest -p no:cacheprovider -v tests/integration/test_entry_point.py tests/integration/test_sync_parity.py tests/integration/test_streams.py tests/integration/test_lifecycle.py tests/unit/test_wire.py tests/unit/test_private_api_boundary.py` | 2026-11-29T20:28:57Z | Python 3.14.6, uv venv, no Ray started | `tests/unit/test_private_api_boundary.py::test_each_private_name_of_the_adapter_is_listed PASSED [ 82%]` |
-
-## Chunk: Phase 4: User Story 2 - Run async tasks and Operations on Ray (Priority: P1)
-
-The phase had 9 unticked tasks in 5 source files and 4 test files, so this chunk takes all of them, which finishes Phase 4.
-
-| Task | Outcome | Reason when not done |
-|------|---------|----------------------|
-| T039 | ✅ done | |
-| T040 | ✅ done | |
-| T041 | ✅ done | |
-| T042 | ✅ done | |
-| T043 | ✅ done | |
-| T044 | ✅ done | |
-| T045 | ✅ done | |
-| T046 | ✅ done | |
-| T047 | ✅ done | |
-
-Decisions worth flagging:
-- In Nornir 3.7.0b1, `nr.run_operation` and `nr.arun_operation` return a `RunStream` / `AsyncRunStream`, not an `AggregatedResult`. `tests/integration/test_operations.py` reads the result with `with nr.run_operation(...) as stream: stream.result()` and the `async with` form.
-- The simulated Operation `sim_show` (`tests/sim/operations.py`) has a sync task for platform `simos` and an async task for platform `asimos`, both for connection `sim`. The output check "that replaces the result" is the same Operation with input `ShowInput(bad_output=True)`: the task returns a string, and Nornir's output check replaces the result with `OperationOutputError`.
-- The async parity test leaves out the unpicklable-exception case, as the sync parity test does: by design (research R11) the exception reaches the driver as `RemoteTaskError`, not as the original type. A separate test asserts that form on the async path.
-- For an Operation, the `TaskCall` carries `fn=None` and `params={}`; the input travels in `OperationCall.input`, and the worker calls its own registry's task with `params=<input>`. `task_qualname` (`"<module>.<qualname>"`, new in `wire.py`) compares the task selected on the driver with the worker's task. A worker registry lookup that raises any `OperationError` is treated as "task not on the worker".
-- Besides the runtime-only registration required by T041, a test replaces the `simos` task in the test process with `OperationRegistry.register(..., replace=True)`; the worker still has the entry-point task, whose qualified name differs, so the hosts fail with `OperationTaskNotOnWorkerError`. The fixture puts `sim.operations.show` back with `replace=True` afterwards.
-- `RayRunner.aexecute` runs the first-run setup (`_start_run`: connect, start workers) in `asyncio.to_thread`, so it does not block the caller's event loop.
-- The async relay does not call `task.checkpoint()`: `AsyncioRunner` cancels the host's asyncio task, which interrupts the relay at its `await`. Cancelling the call on the worker belongs to a later story (`cancel(call_id)` in the worker protocol); for now the worker's call keeps running after the driver gives up on it.
-- `RemoteTask._check_result` does not copy a `ray` attribute to a replaced result yet: the `ray` attribute is set in User Story 6.
-- `dev/knowledge/nornir-private-api.md`: the row of the "Gaps found so far" table about Operations said that driver-side selection needs `_select` and `_set_input`. The implementation uses neither, so the row now names the hooks and attributes actually used.
-- The concurrency test of T039 measures wall-clock time with a 1-second task: one sync and one async call on a worker with `hosts_per_worker=2` finish in under 1.8 s; two sync and one async call take at least 2 s.
-
-Lint and format: `uv run ruff format` all files formatted; `uv run ruff check` no issues; `uv run ty check` all checks passed. Full suite: `uv run pytest` 327 passed.
-
-| Test id | Type (unit/integration/e2e) | Run command | Passed at (ISO 8601) | Environment context | Verbatim pass line |
-|---------|-----------------------------|-------------|----------------------|---------------------|--------------------|
 | tests/integration/test_async_parity.py::test_async_task_matches_asyncio_runner[value] | integration | `uv run pytest -p no:cacheprovider -v tests/integration/test_async_parity.py tests/integration/test_operations.py` | 2026-11-29T20:38:12Z | Python 3.14.6, uv venv, session local Ray started by the test fixture | `tests/integration/test_async_parity.py::test_async_task_matches_asyncio_runner[value] PASSED [  3%]` |
 | tests/integration/test_async_parity.py::test_async_task_matches_asyncio_runner[value-with-attributes] | integration | `uv run pytest -p no:cacheprovider -v tests/integration/test_async_parity.py tests/integration/test_operations.py` | 2026-11-29T20:38:12Z | Python 3.14.6, uv venv, session local Ray started by the test fixture | `tests/integration/test_async_parity.py::test_async_task_matches_asyncio_runner[value-with-attributes] PASSED [  6%]` |
 | tests/integration/test_async_parity.py::test_async_task_matches_asyncio_runner[failure-on-some-hosts] | integration | `uv run pytest -p no:cacheprovider -v tests/integration/test_async_parity.py tests/integration/test_operations.py` | 2026-11-29T20:38:12Z | Python 3.14.6, uv venv, session local Ray started by the test fixture | `tests/integration/test_async_parity.py::test_async_task_matches_asyncio_runner[failure-on-some-hosts] PASSED [  9%]` |
@@ -525,30 +428,6 @@ Lint and format: `uv run ruff format` all files formatted; `uv run ruff check` n
 | tests/integration/test_operations.py::test_task_registered_only_at_runtime_fails_with_a_clear_error | integration | `uv run pytest -p no:cacheprovider -v tests/integration/test_async_parity.py tests/integration/test_operations.py` | 2026-11-29T20:38:12Z | Python 3.14.6, uv venv, session local Ray started by the test fixture | `tests/integration/test_operations.py::test_task_registered_only_at_runtime_fails_with_a_clear_error PASSED [ 93%]` |
 | tests/integration/test_operations.py::test_async_task_registered_only_at_runtime_fails_with_a_clear_error | integration | `uv run pytest -p no:cacheprovider -v tests/integration/test_async_parity.py tests/integration/test_operations.py` | 2026-11-29T20:38:12Z | Python 3.14.6, uv venv, session local Ray started by the test fixture | `tests/integration/test_operations.py::test_async_task_registered_only_at_runtime_fails_with_a_clear_error PASSED [ 96%]` |
 | tests/integration/test_operations.py::test_task_replaced_at_runtime_fails_with_a_clear_error | integration | `uv run pytest -p no:cacheprovider -v tests/integration/test_async_parity.py tests/integration/test_operations.py` | 2026-11-29T20:38:12Z | Python 3.14.6, uv venv, session local Ray started by the test fixture | `tests/integration/test_operations.py::test_task_replaced_at_runtime_fails_with_a_clear_error PASSED [100%]` |
-
-## Chunk: Phase 5: User Story 3 - Keep device sessions open between runs (Priority: P2)
-
-| Task | Outcome | Reason when not done |
-|------|---------|----------------------|
-| T048 | ✅ done | |
-| T049 | ✅ done | |
-| T050 | ✅ done | |
-| T051 | ✅ done | |
-| T052 | ✅ done | |
-
-Decisions worth flagging:
-
-- Bug fix outside the chunk's tasks: async connection plugins were never registered on the workers, so an async task that opened a session failed with `PluginNotRegistered('sim_async')`. Ray sends the `TaskWorker` class by value, with copies of the module-level objects its methods name; `CapabilityConnectionPluginRegister.auto_register()` filled a copy. The sync register worked only because `ConnectionPluginRegister` stores its plugins in a dict shared by the class. The registration now runs in the module-level function `_register_connection_plugins` in `src/nornir_ray/worker.py`, which Ray sends by reference. Test `test_a_second_async_run_opens_no_session` covers it. The same risk applies to any other module-level object that a `TaskWorker` method changes.
-- On a changed fingerprint, the worker keeps the `HostSlot` and its lock, replaces `host` and `fingerprint` while holding the lock, then closes the old host's sessions: sync sessions with `close_connections()` on a worker thread, then the remaining asyncio sessions with `aclose_connections()` on the event loop. `TaskWorker.close` uses the same helper, so it now also closes asyncio sessions.
-- The pool registry key is `(workers_per_node, hosts_per_worker, max_abandoned_calls)`. A pool takes `worker_start_timeout` from the first runner that creates it. `WorkerPool` now holds a lock around `fill`, `place`, `close` and `worker_ids`, because runners sharing a pool can start runs from several threads.
-- Test helpers added: `SessionCounter.record_overlap`/`overlaps`, `SimSession.enter`/`leave`, and the simulated tasks `hold_session` (records a session used by two calls at once) and `report_worker` (returns the Ray actor ID that ran the host). The worker count is checked from the distinct actor IDs reported by the tasks and from `RayRunner.worker_ids`, not through the Ray state API, which needs the dashboard that the test Ray does not start.
-- T049 (`one-runner` case) passed before the implementation, because the per-host `asyncio.Lock` from User Story 1 already prevented overlapping use; the `two-runners-one-pool` case failed until T052.
-- Environment: `/tmp` (tmpfs) ran out of quota because each local Ray session copies the worktree, including `.venv`, into `/tmp/ray/session_*/runtime_resources/working_dir_files`; about 11 GB of finished sessions from today remain there. Removing them was refused by the auto mode permission check, so the recorded run used `RAY_TMPDIR=/home/ubuntu/rt` through `uv run --env-file`; that directory was deleted after the run. The copy of the worktree into each session (a Ray `working_dir` set despite `RAY_ENABLE_UV_RUN_RUNTIME_ENV=0`) is not investigated in this chunk.
-
-Lint and format: `uv run ruff format` 57 files left unchanged; `uv run ruff check` all checks passed; `uv run ty check` all checks passed. Full suite: `uv run pytest` 342 passed (before the `/tmp` quota was exhausted).
-
-| Test id | Type (unit/integration/e2e) | Run command | Passed at (ISO 8601) | Environment context | Verbatim pass line |
-|---------|-----------------------------|-------------|----------------------|---------------------|--------------------|
 | tests/integration/test_sessions.py::test_a_second_run_opens_no_session | integration | `uv run --env-file <file with RAY_TMPDIR=/home/ubuntu/rt> pytest -p no:cacheprovider -v tests/integration/test_sessions.py tests/integration/test_concurrent_runs.py tests/integration/test_scale.py` | 2026-11-29T20:52:00Z | Python 3.14.6, uv venv, session local Ray started by the test fixture, RAY_TMPDIR on the home disk | `tests/integration/test_sessions.py::test_a_second_run_opens_no_session PASSED [  6%]` |
 | tests/integration/test_sessions.py::test_a_second_async_run_opens_no_session | integration | `uv run --env-file <file with RAY_TMPDIR=/home/ubuntu/rt> pytest -p no:cacheprovider -v tests/integration/test_sessions.py tests/integration/test_concurrent_runs.py tests/integration/test_scale.py` | 2026-11-29T20:52:00Z | Python 3.14.6, uv venv, session local Ray started by the test fixture, RAY_TMPDIR on the home disk | `tests/integration/test_sessions.py::test_a_second_async_run_opens_no_session PASSED [ 13%]` |
 | tests/integration/test_sessions.py::test_a_broken_session_reopens_only_that_host | integration | `uv run --env-file <file with RAY_TMPDIR=/home/ubuntu/rt> pytest -p no:cacheprovider -v tests/integration/test_sessions.py tests/integration/test_concurrent_runs.py tests/integration/test_scale.py` | 2026-11-29T20:52:00Z | Python 3.14.6, uv venv, session local Ray started by the test fixture, RAY_TMPDIR on the home disk | `tests/integration/test_sessions.py::test_a_broken_session_reopens_only_that_host PASSED [ 20%]` |
@@ -564,35 +443,6 @@ Lint and format: `uv run ruff format` 57 files left unchanged; `uv run ruff chec
 | tests/integration/test_concurrent_runs.py::test_concurrent_runs_never_use_a_session_at_the_same_time[two-runners-one-pool] | integration | `uv run --env-file <file with RAY_TMPDIR=/home/ubuntu/rt> pytest -p no:cacheprovider -v tests/integration/test_sessions.py tests/integration/test_concurrent_runs.py tests/integration/test_scale.py` | 2026-11-29T20:52:00Z | Python 3.14.6, uv venv, session local Ray started by the test fixture, RAY_TMPDIR on the home disk | `tests/integration/test_concurrent_runs.py::test_concurrent_runs_never_use_a_session_at_the_same_time[two-runners-one-pool] PASSED [ 86%]` |
 | tests/integration/test_scale.py::test_a_second_run_on_1000_hosts_opens_no_session | integration | `uv run --env-file <file with RAY_TMPDIR=/home/ubuntu/rt> pytest -p no:cacheprovider -v tests/integration/test_sessions.py tests/integration/test_concurrent_runs.py tests/integration/test_scale.py` | 2026-11-29T20:52:00Z | Python 3.14.6, uv venv, session local Ray started by the test fixture, RAY_TMPDIR on the home disk | `tests/integration/test_scale.py::test_a_second_run_on_1000_hosts_opens_no_session PASSED [ 93%]` |
 | tests/integration/test_scale.py::test_2000_hosts_complete_on_workers_per_node_workers | integration | `uv run --env-file <file with RAY_TMPDIR=/home/ubuntu/rt> pytest -p no:cacheprovider -v tests/integration/test_sessions.py tests/integration/test_concurrent_runs.py tests/integration/test_scale.py` | 2026-11-29T20:52:00Z | Python 3.14.6, uv venv, session local Ray started by the test fixture, RAY_TMPDIR on the home disk | `tests/integration/test_scale.py::test_2000_hosts_complete_on_workers_per_node_workers PASSED [100%]` |
-
-
-## Chunk: Phase 6: User Story 4 - Run on a production cluster (Priority: P2)
-
-| Task | Outcome | Reason when not done |
-|------|---------|----------------------|
-| T053 | ✅ done | |
-| T054 | ✅ done | |
-| T055 | ✅ done | |
-| T056 | ✅ done | |
-| T057 | ✅ done | |
-| T058 | ✅ done | |
-
-Decisions worth flagging:
-- T058 needed no new code: `RayRunner._start_run` already called `check_role_address` after the merge and before `cluster.acquire` (built with T021 in an earlier chunk). The T053 tests for the missing address, the unknown configuration option and the default and configuration sources passed before this chunk's code. The tests for roles `server` and `worker`, an address other than the one Ray is initialized with, multi-node placement and unreachable clusters failed first (`NotImplementedError`, 12 failures), then passed.
-- When Ray is already initialized in the process, roles `server` and `worker` use it if the configured address names the same cluster (`cluster.same_address`: same port, and hosts that are equal, resolve to the same IP, or are both addresses of this machine). Any other address raises `RunnerSettingsError` on field `address`, naming both addresses.
-- When the runners connected the process to a cluster, the last `RayRunner.close()` (or process exit) calls `ray.shutdown()`. This disconnects the driver and leaves the cluster running. A Ray that was initialized before the first run is never shut down.
-- If `ray.init(address=...)` is still running when `connect_timeout` ends, its daemon thread is left to finish, and it disconnects at once if it connects later. The run fails with `RayClusterUnreachableError` at the deadline.
-- The "machine is not a node of the cluster" reason is chosen when Ray's error contains "trying to resolve node to connect to" (the text Ray 2.60.1 raises in `get_node_to_connect_for_driver`). It is tested at unit level only (`tests/unit/test_cluster_addresses.py`), as tasks.md decided. When Ray takes longer than `connect_timeout` to give up, the error gives the timeout reason instead.
-- Added the role to the worker-pool key in `cluster.py` (`PoolKey`), so runners with different roles in one process do not share a pool. Otherwise role `server` would drop the driver-node workers of a role `worker` pool.
-- `runner.py` now raises `NoWorkerNodeError` before any worker starts when no node qualifies, in addition to the existing check after `fill`.
-- `tests/integration/test_unreachable.py` lists child processes from `/proc` because `psutil` is not installed, so that check is Linux only (CI runs on Linux).
-- Test environment: `/tmp` on this machine reached its disk quota. `/tmp/ray` holds about 12 GB of old Ray session directories, about 80 of them from earlier test runs today at about 294 MB each. The permission check refused their deletion, so they are still there. Tests ran with `RAY_TMPDIR` and `TMPDIR` on the home disk through `uv run --env-file`.
-- No changelog fragment in this chunk: T073 writes the feature's fragment.
-
-Lint and format: `uv run ruff format` (61 files unchanged), `uv run ruff check --fix` (1 import-order fix in `tests/integration/test_settings_merge.py`, then all checks passed), `uv run ruff format --check` passed, `uv run ty check` passed. Full suite: `uv run --env-file <same file> pytest -q` gave `372 passed in 74.07s (0:01:14)`.
-
-| Test id | Type (unit/integration/e2e) | Run command | Passed at (ISO 8601) | Environment context | Verbatim pass line |
-|---------|-----------------------------|-------------|----------------------|---------------------|--------------------|
 | tests/unit/test_cluster_addresses.py::test_split_address[10.0.0.1:6379-expected0] | unit | `uv run --env-file <file with RAY_TMPDIR=/home/ubuntu/.nrt and TMPDIR=/home/ubuntu/.nrt/py> pytest -v --no-header -p no:cacheprovider tests/unit/test_cluster_addresses.py tests/integration/test_settings_merge.py tests/integration/test_roles.py tests/integration/test_unreachable.py` | 2026-11-29T21:01:04Z | Python 3.14.6, uv venv; no Ray started | `tests/unit/test_cluster_addresses.py::test_split_address[10.0.0.1:6379-expected0] PASSED [  3%]` |
 | tests/unit/test_cluster_addresses.py::test_split_address[ray-head.example:6379-expected1] | unit | `uv run --env-file <file with RAY_TMPDIR=/home/ubuntu/.nrt and TMPDIR=/home/ubuntu/.nrt/py> pytest -v --no-header -p no:cacheprovider tests/unit/test_cluster_addresses.py tests/integration/test_settings_merge.py tests/integration/test_roles.py tests/integration/test_unreachable.py` | 2026-11-29T21:01:04Z | Python 3.14.6, uv venv; no Ray started | `tests/unit/test_cluster_addresses.py::test_split_address[ray-head.example:6379-expected1] PASSED [  6%]` |
 | tests/unit/test_cluster_addresses.py::test_split_address[[::1]:6379-expected2] | unit | `uv run --env-file <file with RAY_TMPDIR=/home/ubuntu/.nrt and TMPDIR=/home/ubuntu/.nrt/py> pytest -v --no-header -p no:cacheprovider tests/unit/test_cluster_addresses.py tests/integration/test_settings_merge.py tests/integration/test_roles.py tests/integration/test_unreachable.py` | 2026-11-29T21:01:04Z | Python 3.14.6, uv venv; no Ray started | `tests/unit/test_cluster_addresses.py::test_split_address[[::1]:6379-expected2] PASSED [ 10%]` |
@@ -623,63 +473,6 @@ Lint and format: `uv run ruff format` (61 files unchanged), `uv run ruff check -
 | tests/integration/test_unreachable.py::test_address_where_nothing_listens_fails_within_30_seconds[server] | integration | `uv run --env-file <file with RAY_TMPDIR=/home/ubuntu/.nrt and TMPDIR=/home/ubuntu/.nrt/py> pytest -v --no-header -p no:cacheprovider tests/unit/test_cluster_addresses.py tests/integration/test_settings_merge.py tests/integration/test_roles.py tests/integration/test_unreachable.py` | 2026-11-29T21:01:04Z | Python 3.14.6, uv venv, Ray 2.60.1; subprocess where Ray is not initialized; Linux `/proc` for the child-process check | `tests/integration/test_unreachable.py::test_address_where_nothing_listens_fails_within_30_seconds[server] PASSED [ 93%]` |
 | tests/integration/test_unreachable.py::test_address_where_nothing_listens_fails_within_30_seconds[worker] | integration | `uv run --env-file <file with RAY_TMPDIR=/home/ubuntu/.nrt and TMPDIR=/home/ubuntu/.nrt/py> pytest -v --no-header -p no:cacheprovider tests/unit/test_cluster_addresses.py tests/integration/test_settings_merge.py tests/integration/test_roles.py tests/integration/test_unreachable.py` | 2026-11-29T21:01:04Z | Python 3.14.6, uv venv, Ray 2.60.1; subprocess where Ray is not initialized; Linux `/proc` for the child-process check | `tests/integration/test_unreachable.py::test_address_where_nothing_listens_fails_within_30_seconds[worker] PASSED [ 96%]` |
 | tests/integration/test_unreachable.py::test_listener_that_is_not_ray_fails_within_connect_timeout | integration | `uv run --env-file <file with RAY_TMPDIR=/home/ubuntu/.nrt and TMPDIR=/home/ubuntu/.nrt/py> pytest -v --no-header -p no:cacheprovider tests/unit/test_cluster_addresses.py tests/integration/test_settings_merge.py tests/integration/test_roles.py tests/integration/test_unreachable.py` | 2026-11-29T21:01:04Z | Python 3.14.6, uv venv, Ray 2.60.1; subprocess where Ray is not initialized; Linux `/proc` for the child-process check | `tests/integration/test_unreachable.py::test_listener_that_is_not_ray_fails_within_connect_timeout PASSED [100%]` |
-
-## Chunk: Phase 7: User Story 5 - Clear failures, cancellation and deadlines (Priority: P2)
-
-| Task | Outcome | Reason when not done |
-|------|---------|----------------------|
-| T059 | ❌ blocked | The shell cannot run any command, so no test can be run (see below). |
-| T060 | ❌ blocked | Same reason as T059. |
-| T061 | ❌ blocked | Same reason as T059. |
-| T062 | ❌ blocked | Same reason as T059. |
-| T063 | ❌ blocked | Same reason as T059. |
-| T064 | ❌ blocked | Same reason as T059. |
-| T065 | ❌ blocked | Same reason as T059. |
-| T066 | ❌ blocked | Same reason as T059. |
-| T067 | ❌ blocked | Same reason as T059. |
-| T068 | ❌ blocked | Same reason as T059. |
-| T069 | ❌ blocked | Same reason as T059. |
-
-Decisions worth flagging: every shell command in this run, including `echo ok`, failed with
-"Disk quota used up" (EDQUOT) on the volume that holds `/tmp/claude-1000`, the directory where
-Claude Code writes command output. Because of that, no test could be run, no linter could be
-run and no commit could be made. Writing the tests and code without running them would break
-the local-pass policy and constitution principle III (each test must be seen to fail, then to
-pass), so this chunk wrote no code and ticked no task. The files in `/tmp/claude-1000` were not
-deleted, because they could not be listed and other Claude Code sessions on this machine may be
-using them. To unblock: free space in `/tmp/claude-1000`, or restart Claude Code with
-`CLAUDE_CODE_TMPDIR` set to a directory on another volume, then run this chunk again.
-Lint and format: not run, because the shell is unavailable.
-
-No new or modified tests in this chunk.
-
-## Chunk: Phase 7: User Story 5 - Clear failures, cancellation and deadlines (Priority: P2), first part (failures, worker death, tasks that cannot be serialized)
-
-| Task | Outcome | Reason when not done |
-|------|---------|----------------------|
-| T059 | ✅ done | |
-| T060 | ✅ done | |
-| T064 | ✅ done | |
-| T065 | ✅ done | |
-| T069 | ✅ done | |
-
-The phase has 11 unticked tasks, so this chunk took a cohesive first part. A later chunk takes the cancellation, deadline, abandon and worker retirement tasks (T061, T062, T063, T066, T067, T068).
-
-Decisions worth flagging:
-- The `/tmp` disk quota that blocked the previous attempt at this phase is resolved: `/tmp` had 14 GB free and `/tmp/ray` held 516 MB. Tests ran with the default `/tmp`, without an env file.
-- T059 tests passed before any code change: User Story 1 already sends task exceptions back with their type, and `RemoteTaskError` for exceptions that cannot be pickled. The tests were still added, as the task asks.
-- The serialization check (`check_sendable`) runs at the start of `RayRunner._start_run`, before connecting to Ray and before any worker starts. So a fresh runner whose first run fails this check has no workers (`worker_ids == ()`).
-- The reason in `TaskNotSerializableError` is `"<exception type>: <message>"` of the `cloudpickle` failure, for example `TypeError: cannot pickle '_thread.lock' object`.
-- `check_sendable` reads `_OperationTask.per_host` and `_OperationTask.params_source`. Both are listed in `dev/knowledge/nornir-private-api.md`.
-- `WorkerDiedError.node` is the node ID taken from the worker identity `<node_id>/<slot>`, not the node name.
-- `WorkerPool.mark_dead(identity, handle)` empties the slot only when it still holds that handle, so a run that started after the death and already refilled the slot keeps its new worker. During the run, other hosts assigned to the dead worker also fail with `WorkerDiedError`, because the run's `Placement` is fixed when the run starts.
-- The worker death test also covers the async path (parameter `async`), which T060 does not ask for, because T065 changes the async relay too. It uses the new simulated tasks `report_pid_then_block` and `areport_pid_then_block` in `tests/sim/tasks.py`.
-- Beyond what T064 asks, `test_unsendable.py` also tests an Operation input shared by all hosts that cannot be serialized, which T069 implements.
-
-Lint and format: `uv run ruff format` (64 files unchanged after one line fix), `uv run ruff check` passed, `uv run ruff format --check` passed, `uv run ty check` passed. Full suite: `uv run pytest -v` gave `382 passed in 90.40s (0:01:30)`.
-
-| Test id | Type (unit/integration/e2e) | Run command | Passed at (ISO 8601) | Environment context | Verbatim pass line |
-|---------|-----------------------------|-------------|----------------------|---------------------|--------------------|
 | tests/integration/test_failures.py::test_sync_failure_affects_only_its_host | integration | `uv run pytest -v --no-header -p no:cacheprovider` | 2026-11-29T21:14:16Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; full suite (382 passed) | `tests/integration/test_failures.py::test_sync_failure_affects_only_its_host PASSED [  8%]` |
 | tests/integration/test_failures.py::test_async_failure_affects_only_its_host | integration | `uv run pytest -v --no-header -p no:cacheprovider` | 2026-11-29T21:14:16Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; full suite (382 passed) | `tests/integration/test_failures.py::test_async_failure_affects_only_its_host PASSED [  8%]` |
 | tests/integration/test_failures.py::test_unpicklable_exception_arrives_as_remote_task_error | integration | `uv run pytest -v --no-header -p no:cacheprovider` | 2026-11-29T21:14:16Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; full suite (382 passed) | `tests/integration/test_failures.py::test_unpicklable_exception_arrives_as_remote_task_error PASSED [  8%]` |
@@ -690,36 +483,6 @@ Lint and format: `uv run ruff format` (64 files unchanged after one line fix), `
 | tests/integration/test_unsendable.py::test_task_defined_in_main_runs_by_value | integration | `uv run pytest -v --no-header -p no:cacheprovider` | 2026-11-29T21:14:16Z | Python 3.14.6, Ray 2.60.1; subprocess `python -c` with its own local Ray | `tests/integration/test_unsendable.py::test_task_defined_in_main_runs_by_value PASSED [ 30%]` |
 | tests/integration/test_worker_death.py::test_killed_worker_fails_its_hosts_with_worker_died_error[sync] | integration | `uv run pytest -v --no-header -p no:cacheprovider` | 2026-11-29T21:14:16Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; full suite (382 passed); worker process killed with SIGKILL (Linux) | `tests/integration/test_worker_death.py::test_killed_worker_fails_its_hosts_with_worker_died_error[sync] PASSED [ 34%]` |
 | tests/integration/test_worker_death.py::test_killed_worker_fails_its_hosts_with_worker_died_error[async] | integration | `uv run pytest -v --no-header -p no:cacheprovider` | 2026-11-29T21:14:16Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; full suite (382 passed); worker process killed with SIGKILL (Linux) | `tests/integration/test_worker_death.py::test_killed_worker_fails_its_hosts_with_worker_died_error[async] PASSED [ 34%]` |
-
-## Chunk: Phase 7: User Story 5 - Clear failures, cancellation and deadlines (Priority: P2), second part (cancellation, deadlines, abandoned calls, worker retirement)
-
-| Task | Outcome | Reason when not done |
-|------|---------|----------------------|
-| T061 | ✅ done | |
-| T062 | ✅ done | |
-| T063 | ✅ done | |
-| T066 | ✅ done | |
-| T067 | ✅ done | |
-| T068 | ✅ done | |
-
-Decisions worth flagging:
-- Two T062 tests passed before any code change: the async deadline test (the relay was already stopped by the cancellation, and the session was kept) and the run deadline test. They were kept, as the task asks. The other five new tests failed first.
-- Nornir skips the hosts that failed in an earlier run. The tests therefore pass `on_failed=True` to the runs that follow a cancelled or timed-out run.
-- The worker registers a call in `_calls` as soon as `run` receives it, before it waits for a free place or for the host's lock. A `cancel` that arrives before the task starts cancels the local run as soon as it exists, so the call ends at once with a `WireFinal` that holds "cancelled before start". An `abandon` that arrives before the task starts ends the call without running it. `WorkerStatus.active_calls` now also counts the calls that wait for a place.
-- `abandon` counts a call in `abandoned_running`, and drops the host's slot, only when the call's thread is still running the task. A call that has already finished is not counted.
-- `abandon` on an async call ends its stream but is not counted. The driver never sends it for an async call.
-- The async relay reads the worker's stream through a queue that a separate asyncio task fills. So cancelling the relay while it waits leaves the Ray stream intact, and the relay can still read the final result. The relay also handles a `TaskInterruptedError` that Nornir throws in at a `yield` in the same way as an `asyncio.CancelledError`.
-- A cancelled sync relay waits for the worker's final result with no time limit, as `ThreadedRunner` waits for its own thread. A task that never reaches a checkpoint keeps the relay waiting until the task returns.
-- The cancelled relays raise the driver's own `TaskCancelledError` after they add the subtask results from the worker's final result. So the top result is the driver's interruption, not the worker's, and it matches `ThreadedRunner` and `AsyncioRunner` exactly. The test also compares the processor events.
-- T068 "no call in flight from this process" is implemented as "no run in progress in this process uses the worker". `WorkerPool.place` leases every worker of the placement to the run, and `RunDispatcher.finish` releases the lease when `execute` or `aexecute` ends. This is stricter than a count of calls in flight: a run that was placed but has not yet sent a call also keeps the worker.
-- Before it kills a worker that it retires, the pool asks the worker to close its kept sessions and waits up to 5 seconds (`STATUS_TIMEOUT`). The `status()` reads at the start of a run also wait up to 5 seconds. A worker that does not answer is kept.
-- Added `WorkerPool.statuses()`, which `test_worker_replacement.py` reads through `RayRunner._pool`.
-- New simulated tasks in `tests/sim/tasks.py`: `subtasks_then_wait`, `asubtasks_then_wait`, `session_then_block` and `asession_then_block`.
-
-Lint and format: `uv run ruff format` (67 files unchanged), `uv run ruff check` passed after one unused `noqa` was removed, `uv run ruff format --check` passed, `uv run ty check` passed. Full suite: `uv run pytest -v` gave `389 passed in 107.50s (0:01:47)`. The 7 new tests passed again on a second run (`7 passed in 21.70s`).
-
-| Test id | Type (unit/integration/e2e) | Run command | Passed at (ISO 8601) | Environment context | Verbatim pass line |
-|---------|-----------------------------|-------------|----------------------|---------------------|--------------------|
 | tests/integration/test_cancellation.py::test_cancelled_sync_run_stops_at_checkpoints_and_keeps_workers_and_sessions | integration | `uv run pytest -v --no-header -p no:cacheprovider` | 2026-11-29T21:26:35Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; full suite (389 passed) | `tests/integration/test_cancellation.py::test_cancelled_sync_run_stops_at_checkpoints_and_keeps_workers_and_sessions PASSED [  5%]` |
 | tests/integration/test_cancellation.py::test_cancelled_async_run_stops_at_the_awaited_call_and_keeps_workers_and_sessions | integration | `uv run pytest -v --no-header -p no:cacheprovider` | 2026-11-29T21:26:35Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; full suite (389 passed) | `tests/integration/test_cancellation.py::test_cancelled_async_run_stops_at_the_awaited_call_and_keeps_workers_and_sessions PASSED [  6%]` |
 | tests/integration/test_deadlines.py::test_blocked_sync_host_times_out_and_only_its_session_reopens | integration | `uv run pytest -v --no-header -p no:cacheprovider` | 2026-11-29T21:26:35Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; full suite (389 passed) | `tests/integration/test_deadlines.py::test_blocked_sync_host_times_out_and_only_its_session_reopens PASSED [  6%]` |
@@ -727,27 +490,6 @@ Lint and format: `uv run ruff format` (67 files unchanged), `uv run ruff check` 
 | tests/integration/test_deadlines.py::test_run_deadline_gives_the_same_records_as_threaded_runner | integration | `uv run pytest -v --no-header -p no:cacheprovider` | 2026-11-29T21:26:35Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; full suite (389 passed) | `tests/integration/test_deadlines.py::test_run_deadline_gives_the_same_records_as_threaded_runner PASSED [  7%]` |
 | tests/integration/test_worker_replacement.py::test_worker_past_the_abandoned_call_limit_is_replaced_at_the_next_run | integration | `uv run pytest -v --no-header -p no:cacheprovider` | 2026-11-29T21:26:35Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; full suite (389 passed) | `tests/integration/test_worker_replacement.py::test_worker_past_the_abandoned_call_limit_is_replaced_at_the_next_run PASSED [ 35%]` |
 | tests/integration/test_worker_replacement.py::test_worker_serving_a_run_in_progress_is_kept_until_a_later_run | integration | `uv run pytest -v --no-header -p no:cacheprovider` | 2026-11-29T21:26:35Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; full suite (389 passed) | `tests/integration/test_worker_replacement.py::test_worker_serving_a_run_in_progress_is_kept_until_a_later_run PASSED [ 35%]` |
-
-## Chunk: Phase 8: User Story 6 - See where each host ran (Priority: P3)
-
-| Task | Outcome | Reason when not done |
-|------|---------|----------------------|
-| T070 | ✅ done | |
-| T071 | ✅ done | |
-| T072 | ✅ done | |
-
-Decisions worth flagging:
-- The worker already filled `WireFinal.location` from the actor's node and `TaskCall.site` (built in User Story 1). T071 only added the driver side: `_final_result` in `relay.py` sets `ray` on the top result. Because both relays go through `_final_result`, the sync and async paths share the change.
-- The attribute name is the constant `RAY_ATTRIBUTE` in `results.py`. The code sets and reads it with `setattr` and `getattr`, because ty does not accept a new attribute on Nornir's `Result`.
-- A failed task whose failure the worker reports (for example `ValueError`) is a worker result, so it has `ray`. The test checks this.
-- Cancellation race: the host that is running when a run is cancelled can record the worker's own final result, which already holds `TaskCancelledError`, if that result arrives before the driver's checkpoint fires. That record comes from a worker, so it has `ray`. The test therefore checks for no `ray` only on the hosts that never started (one driver slot, three hosts), which matches research R13 "cancelled before start".
-- 8 of the 9 new tests failed before the code change. The test for hosts cancelled before start passed before the change, because it only checks that `ray` is absent.
-- The test of the dead worker kills a worker process with `SIGKILL`, as `test_worker_death.py` does (Linux).
-
-Lint and format: `uv run ruff format` (68 files unchanged), `uv run ruff check` passed after one import order fix, `uv run ruff format --check` passed, `uv run ty check` passed. Full suite: `uv run pytest -v --no-header -p no:cacheprovider` gave `398 passed in 120.91s (0:02:00)`.
-
-| Test id | Type (unit/integration/e2e) | Run command | Passed at (ISO 8601) | Environment context | Verbatim pass line |
-|---------|-----------------------------|-------------|----------------------|---------------------|--------------------|
 | tests/integration/test_location.py::test_each_host_result_names_its_node_site_and_worker[sync] | integration | `uv run pytest -v --no-header -p no:cacheprovider tests/integration/test_location.py` | 2026-11-29T21:32:50Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; also passed in the full suite (398 passed) at 2026-11-29T21:32:31Z | `tests/integration/test_location.py::test_each_host_result_names_its_node_site_and_worker[sync] PASSED [ 11%]` |
 | tests/integration/test_location.py::test_each_host_result_names_its_node_site_and_worker[async] | integration | `uv run pytest -v --no-header -p no:cacheprovider tests/integration/test_location.py` | 2026-11-29T21:32:50Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; also passed in the full suite (398 passed) at 2026-11-29T21:32:31Z | `tests/integration/test_location.py::test_each_host_result_names_its_node_site_and_worker[async] PASSED [ 22%]` |
 | tests/integration/test_location.py::test_site_key_reads_the_site_from_another_data_key | integration | `uv run pytest -v --no-header -p no:cacheprovider tests/integration/test_location.py` | 2026-11-29T21:32:50Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; also passed in the full suite (398 passed) at 2026-11-29T21:32:31Z | `tests/integration/test_location.py::test_site_key_reads_the_site_from_another_data_key PASSED [ 33%]` |
@@ -757,44 +499,14 @@ Lint and format: `uv run ruff format` (68 files unchanged), `uv run ruff check` 
 | tests/integration/test_location.py::test_host_whose_worker_died_has_no_location | integration | `uv run pytest -v --no-header -p no:cacheprovider tests/integration/test_location.py` | 2026-11-29T21:32:50Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; also passed in the full suite (398 passed) at 2026-11-29T21:32:31Z | `tests/integration/test_location.py::test_host_whose_worker_died_has_no_location PASSED [ 77%]` |
 | tests/integration/test_location.py::test_operation_result_replaced_by_the_output_check_keeps_its_location[sync] | integration | `uv run pytest -v --no-header -p no:cacheprovider tests/integration/test_location.py` | 2026-11-29T21:32:50Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; also passed in the full suite (398 passed) at 2026-11-29T21:32:31Z | `tests/integration/test_location.py::test_operation_result_replaced_by_the_output_check_keeps_its_location[sync] PASSED [ 88%]` |
 | tests/integration/test_location.py::test_operation_result_replaced_by_the_output_check_keeps_its_location[async] | integration | `uv run pytest -v --no-header -p no:cacheprovider tests/integration/test_location.py` | 2026-11-29T21:32:50Z | Python 3.14.6, uv venv, Ray 2.60.1; session local Ray started by the test fixture; also passed in the full suite (398 passed) at 2026-11-29T21:32:31Z | `tests/integration/test_location.py::test_operation_result_replaced_by_the_output_check_keeps_its_location[async] PASSED [100%]` |
-
-## Chunk: Phase 9: Polish and cross-cutting work
-
-| Task | Outcome | Reason when not done |
-|------|---------|----------------------|
-| T073 | ✅ done | |
-| T074 | ✅ done | |
-| T075 | ✅ done | |
-| T076 | ✅ done | |
-| T077 | ✅ done | |
-
-Decisions worth flagging:
-- T077 found a defect, now fixed in `src/nornir_ray/cluster.py`. When the first run of a process ran outside the main thread, the local Ray died as soon as that thread ended. Two cases trigger it: the first async run, which starts Ray through `asyncio.to_thread`, and the first run through `nr.submit`. Ray sets `PR_SET_PDEATHSIG` on the processes it starts, so they receive `SIGKILL` when the thread that started them ends. After `asyncio.run` returned, the next sync run waited 60 s and the process ended with "Failed to connect to GCS". The fix: outside the main thread, the runner starts the local Ray from `_LocalRayKeeper`, a daemon thread that lives until the runners stop that Ray. From the main thread the runner calls `ray.init` as before. Two new tests in `tests/integration/test_lifecycle.py` failed before the fix and pass after it. The existing tests did not catch this because the test session starts Ray from the main thread.
-- Not fixed, for a decision: `os.environ.setdefault("RAY_ENABLE_UV_RUN_RUNTIME_ENV", "0")` in `cluster.py` has no effect. Ray reads that variable once, when `ray` is imported (`ray/_private/ray_constants.py`), and `nornir_ray` imports `ray` before it sets the variable. Under `uv run`, Ray therefore builds a uv environment for each worker from the working directory unless the user sets the variable before starting Python. Scenario 1 showed this: "Building nornir-ray @ file:///tmp/ray/.../working_dir_files/...". Results stayed correct. Both available fixes reverse a recorded decision: setting the variable when the package is imported goes against research R9 ("at connect time rather than at import, so importing the package changes nothing"), and setting `ray_constants.RAY_ENABLE_UV_RUN_RUNTIME_ENV` uses private Ray code.
-- Quickstart scenario 4 step 4 says that the `RunnerSettingsError` for role `server` without an address comes "when Nornir creates the runner". The runner raises it at the first run, before any host starts. Spec story 4 scenario 4 allows that ("or at the latest when the first run starts"), and research R10 moved the check to the first run, so the code was not changed. `quickstart.md` is stricter than the spec.
-- README: the install section says to install from a checkout of the repository (`pip install .`), because the sources do not say that the package is published.
-- T075: every private Nornir name used in `_nornir_adapter.py` was already listed, and `tests/unit/test_private_api_boundary.py` passes. A section "Private Ray code" now records that the runner uses neither `ray.init(_node_ip_address=...)` nor `actor._actor_id`.
-- T077 hand checks: scripts in a scratch directory in the worktree, run with `uv run --env-file`. The env file set `PYTHONPATH` to `tests/` and a written `dist-info` of the simulated plugins, and `RAY_ENABLE_UV_RUN_RUNTIME_ENV=0` from scenario 2 on. The simulated plugins from `tests/sim/` stood in for devices. Outcomes:
-  - Scenario 1: `runner.plugin: ray` in `config.yaml` with `InitNornir` gave the same results as the threaded runner, and `ray` showed node, site (`None` for the host without `ray.site`) and worker `<node_id>/<n>`. The raylet count went back to the count before the script; the 4 raylets left belong to a Ray session of 2026-11-25 that another process started.
-  - Scenario 2: the async run matched `AsyncioRunner`. The Operation from entry points matched `ThreadedRunner`. The task registered at runtime failed with `OperationTaskNotOnWorkerError`, whose message says to register the task through an entry point.
-  - Scenario 3: with 10 hosts, each host opened 1 session in the first run and none in the second, with the same session IDs. The script started 4 `TaskWorker` processes.
-  - Scenario 4 steps 3 and 4: `RayClusterUnreachableError` naming `127.0.0.1:1` at once, with Ray not initialized; `RunnerSettingsError` saying an address is required, with Ray not initialized.
-  - Scenario 5: all 5 rows gave the expected outcome. One of them: `per_host_timeout=1` made a host blocked for 10 s fail with `TaskTimeoutError` after 1.0 s, and only that host opened a new session in the next run.
-  - All scratch files were deleted, together with the `nornir.log` that `InitNornir` wrote.
-
-Lint and format: `uv run ruff format` (69 files left unchanged), `uv run ruff check` passed, `uv run ruff format --check` passed, `uv run ty check` passed. Full suite: `uv run pytest -v --no-header -p no:cacheprovider` gave `400 passed in 126.32s (0:02:06)`. `uv run towncrier build --draft --version 0.1.0` renders the new fragment under "Added".
-
-| Test id | Type (unit/integration/e2e) | Run command | Passed at (ISO 8601) | Environment context | Verbatim pass line |
-|---------|-----------------------------|-------------|----------------------|---------------------|--------------------|
 | tests/integration/test_lifecycle.py::test_local_ray_started_by_an_async_first_run_outlives_the_event_loop | integration | `uv run pytest -v --no-header -p no:cacheprovider tests/integration/test_lifecycle.py` | 2026-11-29T21:53:53Z | Python 3.14.6, uv venv, Ray 2.60.1, Linux; the test script runs in a subprocess that starts its own local Ray; also passed in the full suite (400 passed) at 2026-11-29T21:51:42Z | `tests/integration/test_lifecycle.py::test_local_ray_started_by_an_async_first_run_outlives_the_event_loop PASSED [ 85%]` |
 | tests/integration/test_lifecycle.py::test_local_ray_started_by_a_background_first_run_outlives_its_thread | integration | `uv run pytest -v --no-header -p no:cacheprovider tests/integration/test_lifecycle.py` | 2026-11-29T21:53:53Z | Python 3.14.6, uv venv, Ray 2.60.1, Linux; the test script runs in a subprocess that starts its own local Ray; also passed in the full suite (400 passed) at 2026-11-29T21:51:42Z | `tests/integration/test_lifecycle.py::test_local_ray_started_by_a_background_first_run_outlives_its_thread PASSED [100%]` |
 
-## Review
+## Review findings
 
 Review mode: command (/code-review)
-Why not a full review: n/a. The `pr-review-toolkit` agents are not available in this harness. The `/code-review` skill installed here is a two-axis skill (Standards and Spec, one subagent each) and does not take an effort level, so `medium` was passed but has no effect. Diff reviewed: `352ddfe29cf71d6b505a9ebe49bdbb891fb1465a...HEAD`.
 
-The Standards reviewer reported one high finding: deadlines set in the Nornir configuration are ignored for a runner created in code (`runner.py:92`). It was checked against the spec and downgraded to low. FR-007 states this exception ("for a runner created in code they come from the code and the defaults only; the documentation MUST say so"), and `README.md` lines 89-90 document it. What remains is that `RunnerSettings.per_host_timeout` and `RunnerSettings.timeout` are merged but never read. No high finding remains, so no code was changed.
+The `pr-review-toolkit` agents were not available, so the review ran through the installed `/code-review` skill, which has two reviewers: Standards and Spec. It covered `352ddfe29cf71d6b505a9ebe49bdbb891fb1465a...HEAD`. The one high finding (deadlines from the Nornir configuration ignored for a runner created in code) was downgraded to low, because FR-007 allows it and `README.md` documents it. No code was changed. All findings are deferred.
 
 | Severity | File | Line | Summary | Fixed or deferred |
 |----------|------|------|---------|-------------------|
@@ -810,8 +522,33 @@ The Standards reviewer reported one high finding: deadlines set in the Nornir co
 | low | src/nornir_ray/worker.py | 300-302 | `TaskWorker._hosts` is changed from the `control` loop (`abandon`, `close`) and the main loop (`_slot`) without a shared lock. `close` at the same time as `abandon` can raise `KeyError` | deferred |
 | low | src/nornir_ray/cluster.py | — | With `role="both"` and an address set, the runner uses a local Ray and ignores the address without a warning. The spec does not cover this combination | deferred |
 | low | src/nornir_ray/runner.py | `__init__` | When `InitNornir` builds the runner, options from `runner.options` are checked with source `code`, so a `RunnerSettingsError` names the wrong source (story 4 scenario 5) | deferred |
-| low | src/nornir_ray/pool.py, src/nornir_ray/relay.py | 99, 154 | The worker ID is parsed with `identity.rsplit("/", 1)[0]` in two places besides `pool.worker_id` (duplicated code, primitive obsession) | deferred |
-| low | src/nornir_ray/settings.py, src/nornir_ray/runner.py | — | Adding a runner option needs edits in four places: `OPTION_NAMES`, `_CHECKS`, `_DEFAULTS` and the `RayRunner.__init__` signature with its `given` dict (shotgun surgery) | deferred |
+| low | src/nornir_ray/pool.py, src/nornir_ray/relay.py | 99, 154 | The worker ID is parsed with `identity.rsplit("/", 1)[0]` in two places besides `pool.worker_id` (duplicated code) | deferred |
+| low | src/nornir_ray/settings.py, src/nornir_ray/runner.py | — | Adding a runner option needs edits in four places: `OPTION_NAMES`, `_CHECKS`, `_DEFAULTS` and the `RayRunner.__init__` signature with its `given` dict | deferred |
 | low | src/nornir_ray/pool.py, src/nornir_ray/cluster.py, src/nornir_ray/relay.py | 58, 299 | Unused code: `Placement.worker_for`, `cluster.owns_ray`. The default callbacks `_ignore_death` and `_ignore_release` are unused in production | deferred |
-| low | src/nornir_ray/worker.py, src/nornir_ray/pool.py | — | `(call, active, slot, fn, location)` is passed together to `_run_sync` and `_run_async`. Worker handles travel as `dict[str, Any]` although `WorkerRef` exists (data clumps) | deferred |
+| low | src/nornir_ray/worker.py, src/nornir_ray/pool.py | — | `(call, active, slot, fn, location)` is passed together to `_run_sync` and `_run_async`. Worker handles travel as `dict[str, Any]` although `WorkerRef` exists | deferred |
 | low | specs/001-runner-core/tasks.md | — | `tasks.md` still names `tests/test_package.py`, which moved to `tests/unit/test_package.py` | deferred |
+
+## Autonomous decisions to revisit
+
+- Review triage:
+  - All 17 findings were deferred, including 7 medium findings.
+  - The one high finding was downgraded to low because FR-007 allows the behavior.
+  - The medium findings about `host.data` changes that the driver does not see, the sync relay that waits with no time limit after a cancel, the errors that `work()` does not log, and the lease that leaks when `aexecute` is cancelled describe behavior that can hang a run or differ from `ThreadedRunner`.
+- Review mode is `command`, not `plugin`: the `pr-review-toolkit` agents were not available in this harness. The `/code-review` skill does not take an effort level, so the `medium` level passed to it had no effect.
+- `RAY_ENABLE_UV_RUN_RUNTIME_ENV` has no effect when the runner sets it. Both available fixes reverse a recorded decision: research R9 (no change at import), or the rule against private Ray code. This needs a decision before release.
+- Blocked chunk: the first Phase 7 attempt blocked all 11 tasks because of the `/tmp/claude-1000` disk quota. The later chunks completed them. Phases 5 and 6 ran their tests with `RAY_TMPDIR` on the home disk for the same reason.
+- Departures from the contracts:
+  - `concurrency_groups` is set in the `ray.remote` decorator, not in `.options()` as `contracts/worker-protocol.md` says.
+  - `RayRunner` has read-only properties `options`, `settings` and `worker_ids` that are not in `contracts/public-api.md`.
+  - `sim_async` is registered under the capability connections group, not under the group that T008 names.
+- `quickstart.md` scenario 4 says that `RunnerSettingsError` comes when Nornir creates the runner. The code raises it at the first run, as the spec and research R10 allow. `quickstart.md` was not changed.
+- Untested behavior: fingerprints of inventory data that holds sets of strings can differ between processes. The only effect is that sessions are closed and opened again.
+- No E2E tests were deferred.
+
+## Suggested next steps
+
+1. Decide how to handle `RAY_ENABLE_UV_RUN_RUNTIME_ENV`, and record the decision as an ADR in `dev/adr/`, because both fixes reverse a recorded decision.
+2. Address the medium review findings, starting with the ones that can hang a run: the unlogged error in `work()`, the lease that leaks when `aexecute` is cancelled, and the sync relay that waits with no time limit after a cancel.
+3. Decide whether a task's changes to `host.data` must reach the driver, and either implement that or document the difference from `ThreadedRunner`.
+4. Fix the small findings: the stale `tests/test_package.py` path in `tasks.md`, the wrong source in `RunnerSettingsError` for `InitNornir` options, and the unused code.
+5. Run `/speckit-opsmill-extract` to move the lasting decisions into `dev/`, then open a pull request.
