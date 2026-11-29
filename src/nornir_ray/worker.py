@@ -6,8 +6,11 @@ deadlines: the driver applies the deadlines. What a call reports while it runs (
 results, subtask events) and its final results are streamed back as wire events
 (contracts/worker-protocol.md).
 
-This module covers the sync path. Methods of the `control` concurrency group run on their
-own event loop, so they answer while `run` calls are busy.
+Sync calls run on the worker's threads; async calls run on the actor's event loop; both share
+the `hosts_per_worker` places. For an Operation, the worker runs the task of its own
+`OperationRegistry`, which holds the tasks registered through entry points (research R2).
+Methods of the `control` concurrency group run on their own event loop, so they answer while
+`run` calls are busy.
 """
 
 from __future__ import annotations
@@ -22,7 +25,9 @@ from typing import Any, TypeVar
 
 import ray
 from nornir.core import Nornir
+from nornir.core.exceptions import OperationError
 from nornir.core.inventory import Groups, Host, Hosts, Inventory
+from nornir.core.operations import OperationRegistry
 from nornir.core.plugins.connections import CapabilityConnectionPluginRegister, ConnectionPluginRegister
 from nornir.core.processor import Processors
 from nornir.core.run import RunContext
@@ -30,6 +35,7 @@ from nornir.core.task import MultiResult, PartialResult, Result, Task
 from ray import cloudpickle
 from ray.actor import ActorClass
 
+from nornir_ray.errors import OperationTaskNotOnWorkerError
 from nornir_ray.results import RunLocation
 from nornir_ray.wire import (
     TaskCall,
@@ -38,6 +44,7 @@ from nornir_ray.wire import (
     WirePartial,
     WireSubtaskCompleted,
     WireSubtaskStarted,
+    task_qualname,
     wire_results,
 )
 
@@ -134,9 +141,38 @@ def _local_nornir(host: Host, call: TaskCall, processors: Processors) -> Nornir:
     return Nornir(inventory=inventory, config=call.config, processors=processors)
 
 
-def _not_supported(task: Task) -> Result:
-    msg = "this version of the worker runs sync tasks only"
-    raise NotImplementedError(msg)
+def _failed_results(call: TaskCall, error: BaseException, text: str) -> MultiResult:
+    """Return the results of a call that failed outside its task, as Nornir records a failed host."""
+    failed = Result(call.host, result=text, failed=True, exception=error)
+    failed.name = call.name
+    failed.severity_level = logging.ERROR
+    results = MultiResult(call.name)
+    results.append(failed)
+    return results
+
+
+def _task_function(call: TaskCall) -> Callable[..., Any] | OperationTaskNotOnWorkerError:
+    """Return the function to run for `call`.
+
+    For an Operation, it is the task of the worker's own `OperationRegistry` for the
+    Operation, platform and connection selected on the driver. When the worker has no task
+    for them, or a task with another qualified name, return `OperationTaskNotOnWorkerError`.
+    """
+    operation = call.operation
+    if operation is None:
+        if call.fn is None:
+            msg = f"the call for host {call.host.name!r} has neither a task nor an Operation"
+            raise ValueError(msg)
+        return call.fn
+    try:
+        registration = OperationRegistry.get(operation.operation, operation.platform, operation.connection)
+    except OperationError:
+        registration = None
+    if registration is None or task_qualname(registration.task) != operation.task_qualname:
+        return OperationTaskNotOnWorkerError(
+            operation.operation, operation.platform, operation.connection, call.host.name
+        )
+    return registration.task
 
 
 def _actor_class(cls: type[_T]) -> ActorClass[_T]:
@@ -200,12 +236,24 @@ class TaskWorker:
     async def run(self, call: TaskCall) -> AsyncIterator[WireEvent]:
         """Run `call` and stream its wire events, ending with exactly one `WireFinal`.
 
-        A task failure is reported in the `WireFinal`; `run` itself does not raise for it.
+        Sync and async calls share the `hosts_per_worker` places. A task failure is reported
+        in the `WireFinal`; `run` itself does not raise for it. An Operation whose task the
+        worker does not have ends with a `WireFinal` holding `OperationTaskNotOnWorkerError`.
         """
         async with self._admission:
             slot = self._slot(call)
             async with slot.lock:
-                async for event in self._run_sync(call, slot):
+                location = self._location(call)
+                fn = _task_function(call)
+                if isinstance(fn, OperationTaskNotOnWorkerError):
+                    yield WireFinal(wire_results(_failed_results(call, fn, str(fn)), call.host.name), location)
+                    return
+                events = (
+                    self._run_async(call, slot, fn, location)
+                    if call.asynchronous
+                    else self._run_sync(call, slot, fn, location)
+                )
+                async for event in events:
                     yield event
 
     def _slot(self, call: TaskCall) -> HostSlot:
@@ -216,16 +264,14 @@ class TaskWorker:
             self._hosts[call.host.name] = slot
         return slot
 
-    async def _run_sync(self, call: TaskCall, slot: HostSlot) -> AsyncIterator[WireEvent]:
-        loop = asyncio.get_running_loop()
-        events: asyncio.Queue[WireEvent] = asyncio.Queue()
+    def _location(self, call: TaskCall) -> RunLocation:
+        return RunLocation(node_id=self._node_id, node_name=self._node_name, site=call.site, worker_id=self._worker_id)
 
-        def emit(event: WireEvent) -> None:
-            loop.call_soon_threadsafe(events.put_nowait, event)
-
+    def _prepare(self, call: TaskCall, slot: HostSlot, fn: Callable[..., Any], emit: Emit) -> tuple[Task, RunContext]:
+        """Return the worker-side task of `call` and the local run, without deadlines, that runs it."""
         host = slot.host
         processors = Processors([_EventForwarder(emit)])
-        fn = call.fn if call.fn is not None and not call.asynchronous and call.operation is None else _not_supported
+        params = call.params if call.operation is None else {"params": call.operation.input}
         task = Task(
             fn,
             _local_nornir(host, call, processors),
@@ -233,27 +279,16 @@ class TaskWorker:
             processors,
             name=call.name,
             severity_level=call.severity_level,
-            **call.params,
+            **params,
         )
-        run = RunContext(task, [host])
-        location = RunLocation(
-            node_id=self._node_id, node_name=self._node_name, site=call.site, worker_id=self._worker_id
-        )
+        return task, RunContext(task, [host])
 
-        def work() -> None:
-            try:
-                results = run.start_host(task.copy(), host)
-            except BaseException as error:
-                failed = Result(host, result=traceback.format_exc(), failed=True, exception=error)
-                failed.name = call.name
-                failed.severity_level = logging.ERROR
-                results = MultiResult(call.name)
-                results.append(failed)
-            emit(WireFinal(wire_results(results, host.name), location))
-
-        self._calls[call.call_id] = ActiveCall(call.call_id, host.name, run)
+    async def _stream(
+        self, call: TaskCall, run: RunContext, events: asyncio.Queue[WireEvent]
+    ) -> AsyncIterator[WireEvent]:
+        """Yield the events of `call` until its `WireFinal`, keeping the call listed as active."""
+        self._calls[call.call_id] = ActiveCall(call.call_id, call.host.name, run)
         try:
-            self._executor.submit(work)
             while True:
                 event = await events.get()
                 yield event
@@ -261,6 +296,63 @@ class TaskWorker:
                     return
         finally:
             self._calls.pop(call.call_id, None)
+
+    async def _run_sync(
+        self, call: TaskCall, slot: HostSlot, fn: Callable[..., Any], location: RunLocation
+    ) -> AsyncIterator[WireEvent]:
+        """Run a sync call on one of the worker's threads."""
+        loop = asyncio.get_running_loop()
+        events: asyncio.Queue[WireEvent] = asyncio.Queue()
+
+        def emit(event: WireEvent) -> None:
+            loop.call_soon_threadsafe(events.put_nowait, event)
+
+        task, run = self._prepare(call, slot, fn, emit)
+        host = slot.host
+
+        def work() -> None:
+            try:
+                results = run.start_host(task.copy(), host)
+            except BaseException as error:
+                results = _failed_results(call, error, traceback.format_exc())
+            emit(WireFinal(wire_results(results, host.name), location))
+
+        stream = self._stream(call, run, events)
+        self._executor.submit(work)
+        async for event in stream:
+            yield event
+
+    async def _run_async(
+        self, call: TaskCall, slot: HostSlot, fn: Callable[..., Any], location: RunLocation
+    ) -> AsyncIterator[WireEvent]:
+        """Run an async call on the worker's event loop."""
+        loop = asyncio.get_running_loop()
+        events: asyncio.Queue[WireEvent] = asyncio.Queue()
+
+        def emit(event: WireEvent) -> None:
+            # Processors may be called from a thread the task started, not only from the loop.
+            loop.call_soon_threadsafe(events.put_nowait, event)
+
+        task, run = self._prepare(call, slot, fn, emit)
+        host = slot.host
+
+        async def work() -> None:
+            try:
+                results = await run.astart_host(task.copy(), host)
+            except asyncio.CancelledError:
+                raise
+            except BaseException as error:
+                results = _failed_results(call, error, traceback.format_exc())
+            emit(WireFinal(wire_results(results, host.name), location))
+
+        stream = self._stream(call, run, events)
+        job = asyncio.ensure_future(work())
+        try:
+            async for event in stream:
+                yield event
+        finally:
+            if not job.done():
+                job.cancel()
 
     @ray.method(concurrency_group=CONTROL)
     async def close(self) -> None:

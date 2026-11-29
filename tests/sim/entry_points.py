@@ -5,14 +5,16 @@ the driver: through entry points. The test session writes this directory into a 
 directory, puts that directory on `sys.path` in the driver and on `PYTHONPATH` in the Ray
 `runtime_env`, and `importlib.metadata` then finds the entry points on both sides.
 
-The groups `nornir.plugins.operations` and `nornir.plugins.operation_tasks` are written empty
-for now: User Story 2 adds the simulated Operations to `OPERATIONS` and `OPERATION_TASKS`.
+The groups `nornir.plugins.operations` and `nornir.plugins.operation_tasks` advertise the
+simulated Operation of `sim.operations`.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
+
+from sim.operations import OPERATION_ENTRY_POINTS, OPERATION_TASK_ENTRY_POINTS
 
 DIST_NAME = "nornir_ray_sim"
 DIST_VERSION = "0.0.0"
@@ -24,8 +26,8 @@ OPERATION_TASKS_GROUP = "nornir.plugins.operation_tasks"
 
 CONNECTIONS: dict[str, str] = {"sim": "sim.connection:SimConnection"}
 CAPABILITY_CONNECTIONS: dict[str, str] = {"sim_async": "sim.connection:AsyncSimConnection"}
-OPERATIONS: dict[str, str] = {}
-OPERATION_TASKS: dict[str, str] = {}
+OPERATIONS: dict[str, str] = dict(OPERATION_ENTRY_POINTS)
+OPERATION_TASKS: dict[str, str] = dict(OPERATION_TASK_ENTRY_POINTS)
 
 
 def entry_point_groups() -> dict[str, dict[str, str]]:

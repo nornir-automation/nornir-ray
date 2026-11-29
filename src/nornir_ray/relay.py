@@ -1,7 +1,9 @@
 """The functions that run on the driver in place of the user's task (research R1, R2, R12).
 
 A relay sends one host's `TaskCall` to the worker that serves the host and turns the worker's
-wire events back into what Nornir expects from the task: partial results are yielded,
+wire events back into what Nornir expects from the task. The sync relay is a generator that
+waits with `ray.wait` and checkpoints between waits; the async relay is an async generator that
+awaits the worker's stream on the caller's event loop. In both, partial results are yielded,
 subtask events fire the processors' subtask hooks with a stand-in subtask, and the final
 event gives the subtask results and the top result.
 """
@@ -9,7 +11,7 @@ event gives the subtask results and the top result.
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Generator
+from collections.abc import AsyncGenerator, Callable, Generator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -48,6 +50,13 @@ class RunDispatcher:
 
     def relay(self, call: TaskCall) -> Callable[..., Any]:
         worker = self.placement.worker_for(call.host.name)
+        if call.asynchronous:
+
+            async def arelay(task: Task, **_params: Any) -> AsyncGenerator[PartialResult | Result, None]:
+                async for item in async_relay(task, call, worker):
+                    yield item
+
+            return arelay
 
         def relay(task: Task, **_params: Any) -> Generator[PartialResult, None, Result]:
             return sync_relay(task, call, worker, self.stopped)
@@ -83,6 +92,45 @@ def _next_event(stream: Any, task: Task, stopped: threading.Event) -> WireEvent 
         task.checkpoint()
 
 
+class _CallEvents:
+    """Turns the wire events of one host's call into what Nornir expects from `task`, the host's `RemoteTask`."""
+
+    def __init__(self, task: Task) -> None:
+        self.task = task
+        self.host = task.host
+        self.subtasks: list[Task] = []
+        self.stand_ins: dict[str, Task] = {}
+
+    def handle(self, event: WireEvent) -> PartialResult | Result | None:
+        """Handle `event`; return a top-level partial result to report, the top result, or `None`.
+
+        Subtask events fire the processors' subtask hooks with a stand-in subtask, and a subtask's
+        partial results are reported through its stand-in. The final event adds the subtask
+        results to `task.results` and gives the top result.
+        """
+        host = self.host
+        if isinstance(event, WirePartial):
+            partial = PartialResult(host, event.result, event.progress)
+            if not self.subtasks:
+                return partial
+            report_subtask_partial(self.subtasks[-1], partial)
+        elif isinstance(event, WireSubtaskStarted):
+            parent = self.subtasks[-1] if self.subtasks else self.task
+            subtask = start_stand_in_subtask(parent, host, event.name, event.severity_level, event.params)
+            self.subtasks.append(subtask)
+            self.stand_ins[event.name] = subtask
+        elif isinstance(event, WireSubtaskCompleted):
+            results = _attach_stand_ins(rebuild_results(event.results, host, event.name), self.stand_ins)
+            complete_stand_in_subtask(self.subtasks.pop(), results)
+        elif isinstance(event, WireFinal):
+            return _final_result(self.task, event, self.stand_ins)
+        return None
+
+    def missing_final(self) -> RuntimeError:
+        msg = f"the worker ended the call for host {self.host.name!r} without a final result"
+        return RuntimeError(msg)
+
+
 def sync_relay(
     task: Task, call: TaskCall, worker: Any, stopped: threading.Event
 ) -> Generator[PartialResult, None, Result]:
@@ -91,31 +139,33 @@ def sync_relay(
     Yields the top-level partial results, so Nornir reports them and checkpoints after each;
     returns the top result, after adding the subtask results to `task.results`.
     """
-    host = task.host
+    events = _CallEvents(task)
     stream = worker.run.remote(call)
-    subtasks: list[Task] = []
-    stand_ins: dict[str, Task] = {}
     while True:
         event = _next_event(stream, task, stopped)
         if event is None:
-            msg = f"the worker ended the call for host {host.name!r} without a final result"
-            raise RuntimeError(msg)
-        if isinstance(event, WirePartial):
-            partial = PartialResult(host, event.result, event.progress)
-            if subtasks:
-                report_subtask_partial(subtasks[-1], partial)
-            else:
-                yield partial
-        elif isinstance(event, WireSubtaskStarted):
-            parent = subtasks[-1] if subtasks else task
-            subtask = start_stand_in_subtask(parent, host, event.name, event.severity_level, event.params)
-            subtasks.append(subtask)
-            stand_ins[event.name] = subtask
-        elif isinstance(event, WireSubtaskCompleted):
-            results = _attach_stand_ins(rebuild_results(event.results, host, event.name), stand_ins)
-            complete_stand_in_subtask(subtasks.pop(), results)
-        elif isinstance(event, WireFinal):
-            return _final_result(task, event, stand_ins)
+            raise events.missing_final()
+        handled = events.handle(event)
+        if isinstance(handled, Result):
+            return handled
+        if handled is not None:
+            yield handled
+
+
+async def async_relay(task: Task, call: TaskCall, worker: Any) -> AsyncGenerator[PartialResult | Result, None]:
+    """Run `call` on `worker` and relay its events for `task`, on the caller's event loop.
+
+    Yields the top-level partial results, then the top result: an async generator task ends by
+    yielding its `Result`. Cancelling the host's asyncio task stops the relay at once.
+    """
+    events = _CallEvents(task)
+    async for ref in worker.run.remote(call):
+        handled = events.handle(await ref)
+        if handled is not None:
+            yield handled
+        if isinstance(handled, Result):
+            return
+    raise events.missing_final()
 
 
 def _attach_stand_ins(results: MultiResult, stand_ins: dict[str, Task]) -> MultiResult:

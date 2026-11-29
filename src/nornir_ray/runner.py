@@ -1,9 +1,9 @@
 """`RayRunner`: the Nornir runner plugin named `ray` (contracts/public-api.md "`RayRunner`").
 
-The runner hands a `RemoteTask` to Nornir's own `ThreadedRunner`, so Nornir records the
-results, fires the top-level processor events, and applies cancellation and deadlines as with
-the built-in runner; the `RemoteTask` runs each host's task on the worker that serves the host
-(research R1).
+The runner hands a `RemoteTask` to Nornir's own `ThreadedRunner` (sync runs) or
+`AsyncioRunner` (async runs), so Nornir records the results, fires the top-level processor
+events, and applies cancellation and deadlines as with the built-in runners; the `RemoteTask`
+runs each host's task on the worker that serves the host (research R1).
 
 Creating a runner only checks the options given in code. The first run merges them with the
 Nornir configuration, connects to Ray and starts the workers; every run fills the empty worker
@@ -12,6 +12,7 @@ slots before any host starts.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 from collections.abc import Iterator
@@ -21,7 +22,7 @@ from nornir.core.inventory import Host
 from nornir.core.plugins.runners import CancellationDepth
 from nornir.core.run import RunContext, RunOptions
 from nornir.core.task import AggregatedResult, Task
-from nornir.plugins.runners import ThreadedRunner
+from nornir.plugins.runners import AsyncioRunner, ThreadedRunner
 
 from nornir_ray import cluster
 from nornir_ray._nornir_adapter import RemoteTask
@@ -127,6 +128,28 @@ class RayRunner:
             yield from ThreadedRunner(num_workers=dispatcher.placement.total_slots).execute(remote, hosts, run)
         except BaseException:
             # Interrupted (Ctrl-C, exit) or failed outside the hosts: release the relay threads.
+            dispatcher.stop()
+            raise
+
+    async def arun(self, task: Task, hosts: list[Host]) -> AggregatedResult:
+        """Run the async `task` for each host on the Ray workers and return the results by host name."""
+        run = RunContext(task, hosts, self.run_options)
+        await self.aexecute(task, hosts, run)
+        return run.aggregated()
+
+    async def aexecute(self, task: Task, hosts: list[Host], run: RunContext) -> None:
+        """Run the hosts on the Ray workers through Nornir's `AsyncioRunner` until each is recorded.
+
+        The first-run setup (connecting, starting workers) blocks, so it runs in a thread and
+        the caller's event loop keeps running.
+        """
+        if not hosts:
+            return
+        dispatcher = await asyncio.to_thread(self._start_run, task, hosts)
+        remote = RemoteTask(task, dispatcher)
+        try:
+            await AsyncioRunner(num_workers=dispatcher.placement.total_slots).aexecute(remote, hosts, run)
+        except BaseException:
             dispatcher.stop()
             raise
 

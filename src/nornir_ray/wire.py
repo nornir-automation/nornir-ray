@@ -33,13 +33,24 @@ from nornir_ray.results import RunLocation
 
 @dataclass(frozen=True)
 class OperationCall:
-    """The Operation part of a call: the task and input selected on the driver for one host."""
+    """The Operation part of a call: the task and input selected on the driver for one host.
+
+    `task_qualname` is `task_qualname(task)` of the task selected on the driver; the worker
+    compares it with the task it finds in its own `OperationRegistry`.
+    """
 
     operation: str
     platform: str
     connection: str
     task_qualname: str
     input: Any
+
+
+def task_qualname(task: Callable[..., Any]) -> str:
+    """Return `"<module>.<qualified name>"` of a task function, to compare tasks across processes."""
+    module = getattr(task, "__module__", None) or "<unknown>"
+    qualname = getattr(task, "__qualname__", None) or type(task).__qualname__
+    return f"{module}.{qualname}"
 
 
 def _new_call_id() -> str:

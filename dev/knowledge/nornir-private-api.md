@@ -45,8 +45,26 @@ the user's task (research R1 and R2 of `specs/001-runner-core`). It subclasses N
 | Private hook of `Task` | What Nornir uses it for | What `RemoteTask` does with it |
 |------------------------|-------------------------|--------------------------------|
 | `_resolve_call(host, asynchronous)` | Called before the host's task begins and before `task_instance_started`, to prepare `task` and `params`. An Operation selects its platform task and builds its input here | Calls the same method on the user's task (`inner._resolve_call`), then builds the host's `TaskCall` and replaces `task` with the relay that sends the call to the host's worker |
-| `_aresolve_call(host)` | The same on the asynchronous path; by default it calls `_resolve_call` | Not overridden yet: the default calls `_resolve_call`. The asynchronous path comes with user story 2 |
-| `_check_result(result)` | Checks the top-level result of the host before it is recorded; an Operation runs its output check here | Not overridden yet. User story 2 sets `inner.host` and returns `inner._check_result(result)`, so the output check of an Operation runs on the driver |
+| `_aresolve_call(host)` | The same on the asynchronous path; by default it calls `_resolve_call`. An Operation awaits an asynchronous per-host `params` callable here | Awaits the same method on the user's task (`inner._aresolve_call`), then builds the host's asynchronous `TaskCall` and replaces `task` with the asynchronous relay |
+| `_check_result(result)` | Checks the top-level result of the host before it is recorded; an Operation runs its output check here | Sets `inner.host` and returns the result of `inner._check_result`, so the output check of an Operation runs on the driver, on the result rebuilt from the worker |
+
+### Operations: `_OperationTask`
+
+`nr.run_operation` and `nr.arun_operation` hand the runner an `_OperationTask`. After
+`inner._resolve_call` or `inner._aresolve_call`, it holds the task selected for the host's
+platform in `task` and the built input in `params["params"]`. `RemoteTask` then sends the
+worker the Operation by name instead of the task function (research R2 of
+`specs/001-runner-core`), so it must know that `inner` is an Operation and read which
+Operation and connection it runs.
+
+| Private name | What Nornir uses it for | Why the adapter uses it |
+|--------------|-------------------------|-------------------------|
+| `nornir.core.operations._OperationTask` | The task that `run_operation` and `arun_operation` build; it selects the platform task and builds the input when each host starts | `isinstance(inner, _OperationTask)` tells an Operation from a plain task, so the call carries an `OperationCall` instead of the function |
+| `_OperationTask.operation` | The Operation class; its `name` is the key of the `OperationRegistry` | Gives `OperationCall.operation`, the name the worker looks up in its own registry |
+| `_OperationTask.connection` | The connection name of the run; with the host's platform, it selects the task | Gives `OperationCall.connection`, and the platform through the public `host.get_connection_parameters(connection).platform` |
+
+The attributes `operation` and `connection` have public names but belong to a private
+class, so they can change with it.
 
 ### Stand-in subtasks
 
@@ -66,7 +84,7 @@ results as with `ThreadedRunner` (research R12).
 |-----|-------------------|----------|
 | Send a copy of a `Host` to another process without its connections, and re-attach it on the worker | Writes `host._async_connections`, `host._capability_connections` and `host._opening` | Prototype `wire.detach_host` and `HostActorImpl.open_connections` ([wire.py](https://github.com/opsmill/nornir-sandbox/blob/dga/feat-ray-runner-j1988/src/nornir_ray/wire.py), [worker.py](https://github.com/opsmill/nornir-sandbox/blob/dga/feat-ray-runner-j1988/src/nornir_ray/worker.py)) |
 | Record on the driver a result produced in another process | No public method in 3.7.0a1. The prototype adds subtask results to `task.results` in `_final_result` | Prototype [runner.py](https://github.com/opsmill/nornir-sandbox/blob/dga/feat-ray-runner-j1988/src/nornir_ray/runner.py) and the "Findings" section of its [design brief](https://github.com/opsmill/nornir-sandbox/blob/dga/feat-ray-runner-j1988/docs/superpowers/specs/2026-11-25-ray-runner-design.md) |
-| Choose the task and input of an Operation for one host before sending it to a worker | `_OperationTask` resolves its task inside `Task.start` through `_resolve` / `_resolve_call`; selecting it on the driver needs `_select` and `_set_input` | `nornir/core/operations.py` and `nornir/core/task.py` in 3.7.0b1 |
+| Choose the task and input of an Operation for one host before sending it to a worker | `RemoteTask` calls the `_resolve_call` / `_aresolve_call` hooks of `_OperationTask`, then reads `_OperationTask` and its `operation` and `connection` attributes to send the Operation by name | `nornir/core/operations.py` and `nornir/core/task.py` in 3.7.0b1 |
 
 Operations also have a limit that is not a private-code issue: tasks registered at
 runtime with `OperationRegistry.register()` in the driver process do not reach Ray

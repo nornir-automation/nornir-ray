@@ -13,11 +13,12 @@ from collections.abc import Callable
 from typing import Any, Protocol
 
 from nornir.core.inventory import Host
+from nornir.core.operations import _OperationTask
 from nornir.core.task import MultiResult, PartialResult, Result, Task
 from ray import cloudpickle
 
 from nornir_ray.settings import HostSettings
-from nornir_ray.wire import TaskCall
+from nornir_ray.wire import OperationCall, TaskCall, task_qualname
 
 
 def detach_host(host: Host) -> Host:
@@ -65,9 +66,11 @@ class Dispatcher(Protocol):
 class RemoteTask(Task):
     """Stands in for the user's task on the driver: Nornir runs it, it runs the task on a worker.
 
-    `inner` is the user's task. Nornir's runners call `_resolve_call` before the host begins;
-    `RemoteTask` then builds the `TaskCall` for the host and puts the relay in place of the task
-    function. The relay is wrapped with `functools.wraps(inner.task)`, and `params` is
+    `inner` is the user's task. Nornir's runners call `_resolve_call` (sync) or `_aresolve_call`
+    (async) before the host begins; `RemoteTask` calls the same method on `inner`, so an
+    Operation selects its task and builds its input on the driver, then builds the `TaskCall`
+    for the host and puts the relay in place of the task function. `_check_result` runs the
+    output check of `inner` on the driver. The relay is wrapped with `functools.wraps(inner.task)`, and `params` is
     `inner.params`, so processors see the user's task name and parameters.
     """
 
@@ -90,13 +93,28 @@ class RemoteTask(Task):
 
     def _resolve_call(self, host: Host, asynchronous: bool) -> None:
         self.inner._resolve_call(host, asynchronous)
+        self._prepare_call(host, asynchronous)
+
+    async def _aresolve_call(self, host: Host) -> None:
+        await self.inner._aresolve_call(host)
+        self._prepare_call(host, asynchronous=True)
+
+    def _check_result(self, result: Result) -> Result:
+        """Run the output check of `inner` on the driver; an Operation checks its output model here."""
+        self.inner.host = self.host
+        return self.inner._check_result(result)
+
+    def _prepare_call(self, host: Host, asynchronous: bool) -> None:
+        """Build the host's call from `inner`, once `inner` selected its task and input, and put the relay in place."""
+        self.params = self.inner.params
+        operation = _operation_call(self.inner, host)
         call = TaskCall(
             host=detach_host(host),
             fingerprint=host_fingerprint(host),
             site=HostSettings.from_host(host, self.dispatcher.site_key).site,
-            fn=self.inner.task,
-            params=self.inner.params,
-            operation=None,
+            fn=self.inner.task if operation is None else None,
+            params=self.inner.params if operation is None else {},
+            operation=operation,
             asynchronous=asynchronous,
             name=self.name,
             severity_level=self.severity_level,
@@ -104,6 +122,23 @@ class RemoteTask(Task):
             config=self.nornir.config,
         )
         self.task = functools.wraps(self.inner.task)(self.dispatcher.relay(call))
+
+
+def _operation_call(task: Task, host: Host) -> OperationCall | None:
+    """Return the Operation part of the call when `task` is an Operation, after it selected its task and input."""
+    if not isinstance(task, _OperationTask):
+        return None
+    platform = host.get_connection_parameters(task.connection).platform
+    if platform is None:  # selection already failed for a host without a platform
+        msg = f"host {host.name!r} has no platform for connection {task.connection!r}"
+        raise ValueError(msg)
+    return OperationCall(
+        operation=task.operation.name,
+        platform=platform,
+        connection=task.connection,
+        task_qualname=task_qualname(task.task),
+        input=task.params["params"],
+    )
 
 
 def _stand_in(task: Task) -> Result:
