@@ -183,3 +183,57 @@ def test_exit_during_a_run_stops_owned_ray(run_script: RunScript) -> None:
     assert "interrupted" in output
     assert time.monotonic() - started < 50, "the process waited for the run to end"
     _assert_ray_gone(_gcs_address(output))
+
+
+def test_local_ray_started_by_an_async_first_run_outlives_the_event_loop(run_script: RunScript) -> None:
+    # The first async run starts Ray from a thread of the event loop's executor; `asyncio.run`
+    # stops that thread when it returns. Ray's processes must keep running after it.
+    output = _check(
+        run_script(
+            _script(
+                """
+                import asyncio
+
+                runner = RayRunner(workers_per_node=1)
+
+                async def first():
+                    result = await make_nornir(2, runner=runner).arun(tasks.areturn_value, value=1)
+                    assert not result.failed
+
+                asyncio.run(first())
+                run(runner)
+                run(RayRunner(workers_per_node=1))
+                print("second run passed")
+                gcs()
+                """
+            ),
+            timeout=90,
+        )
+    )
+    assert "second run passed" in output
+    _assert_ray_gone(_gcs_address(output))
+
+
+def test_local_ray_started_by_a_background_first_run_outlives_its_thread(run_script: RunScript) -> None:
+    # `nr.submit` runs the first run in a thread that ends with the run.
+    output = _check(
+        run_script(
+            _script(
+                """
+                runner = RayRunner(workers_per_node=1)
+                handle = make_nornir(2, runner=runner).submit(tasks.return_value, value=1)
+                assert not handle.result().failed
+                handle = None
+                import gc, time
+                gc.collect()
+                time.sleep(2)
+                run(runner)
+                print("second run passed")
+                gcs()
+                """
+            ),
+            timeout=90,
+        )
+    )
+    assert "second run passed" in output
+    _assert_ray_gone(_gcs_address(output))

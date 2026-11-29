@@ -93,5 +93,19 @@ runtime with `OperationRegistry.register()` in the driver process do not reach R
 workers. Only tasks registered through the `nornir.plugins.operations` and
 `nornir.plugins.operation_tasks` entry points do.
 
+## Private Ray code
+
 The prototype also uses two private Ray parameters, `ray.init(_node_ip_address=...)` and
-`actor._actor_id`. Whether the new code needs them is not known yet.
+`actor._actor_id`. The runner of `specs/001-runner-core` needs neither (checked on
+2026-11-29):
+
+- `ray.init` is called with `address` only (`address="local"` in role `both`), as research
+  R9 decides. When this machine is not a node of the cluster, `ray.init` fails, and
+  `cluster.connect_failure_reason` reads that failure from the error message. The comparison
+  of a configured address with the address of the Ray already started in the process uses
+  the public `ray.util.get_node_ip_address()`.
+- Workers are identified by the runner's own worker ID, `<node_id>/<n>`
+  (`pool.worker_id`), not by the Ray actor ID. The node of a worker comes from the public
+  `ray.get_runtime_context().get_node_id()`.
+
+No module of `src/nornir_ray/` uses private Ray code.

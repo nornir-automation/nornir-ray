@@ -4,6 +4,11 @@ Role `both`: when Ray is already initialized in the process, the runner uses it 
 stops it (FR-011). Otherwise it starts a local Ray, records that it owns it, and stops it when
 the last open runner that uses it closes, or when the process exits.
 
+Ray's processes receive `SIGKILL` when the thread that started them ends (Ray sets
+`PR_SET_PDEATHSIG` on Linux). A first run outside the main thread, such as the first async run
+(started through `asyncio.to_thread`) or a run from `nr.submit`, therefore starts the local Ray
+from `_LocalRayKeeper`, a daemon thread that lives until the runners stop that Ray.
+
 Roles `server` and `worker`: when Ray is already initialized in the process with the configured
 address, the runner uses it; with another address, the run fails with `RunnerSettingsError`.
 Otherwise the runner checks that the address accepts TCP connections, then connects with
@@ -52,6 +57,38 @@ class _RayUse:
         self.users = 0
         self.owned = False
         self.exit_hook = False
+        self.keeper: _LocalRayKeeper | None = None
+
+
+class _LocalRayKeeper(threading.Thread):
+    """Starts the local Ray, then stays alive so Ray's processes keep running until `stop`."""
+
+    def __init__(self) -> None:
+        super().__init__(name="nornir-ray-local", daemon=True)
+        self.error: BaseException | None = None
+        self._ray_started = threading.Event()
+        self._release = threading.Event()
+
+    def run(self) -> None:
+        try:
+            ray.init(address="local", include_dashboard=False)
+        except BaseException as error:  # reported to the thread that waits in `start_ray`
+            self.error = error
+            self._ray_started.set()
+            return
+        self._ray_started.set()
+        self._release.wait()
+
+    def start_ray(self) -> None:
+        """Start the thread and wait until Ray started; raise what `ray.init` raised."""
+        self.start()
+        self._ray_started.wait()
+        if self.error is not None:
+            raise self.error
+
+    def stop(self) -> None:
+        """Let the thread end; call after `ray.shutdown()`."""
+        self._release.set()
 
 
 _use = _RayUse()
@@ -78,7 +115,12 @@ def _use_or_start_local() -> None:
     if ray.is_initialized():
         return
     os.environ.setdefault(UV_RUNTIME_ENV_VARIABLE, "0")
-    ray.init(address="local", include_dashboard=False)
+    if threading.current_thread() is threading.main_thread():
+        ray.init(address="local", include_dashboard=False)
+    else:
+        keeper = _LocalRayKeeper()
+        keeper.start_ray()
+        _use.keeper = keeper
     _own()
     logger.info("Started a local Ray, stopped when the last runner closes or at exit")
 
@@ -236,6 +278,7 @@ def release() -> None:
             if ray.is_initialized():
                 ray.shutdown()
                 logger.info("Stopped or disconnected the Ray set up by the runners")
+            _stop_keeper()
 
 
 def _shutdown_owned() -> None:
@@ -243,6 +286,14 @@ def _shutdown_owned() -> None:
         if _use.owned and ray.is_initialized():
             ray.shutdown()
         _use.owned = False
+        _stop_keeper()
+
+
+def _stop_keeper() -> None:
+    """Let the thread that started the local Ray end; the caller holds `_use.lock`."""
+    keeper, _use.keeper = _use.keeper, None
+    if keeper is not None:
+        keeper.stop()
 
 
 def owns_ray() -> bool:
