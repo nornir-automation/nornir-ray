@@ -36,6 +36,7 @@ from nornir_ray._nornir_adapter import (
 )
 from nornir_ray.errors import WorkerDiedError
 from nornir_ray.pool import Placement
+from nornir_ray.results import RAY_ATTRIBUTE
 from nornir_ray.wire import (
     SubtaskName,
     TaskCall,
@@ -386,9 +387,14 @@ def _attach_stand_ins(results: MultiResult, stand_ins: dict[str, Task]) -> Multi
 
 
 def _final_result(task: Task, event: WireFinal, stand_ins: dict[str, Task]) -> Result:
-    """Add the subtask results of `event` to `task.results` and return its top result."""
+    """Add the subtask results of `event` to `task.results` and return its top result.
+
+    The top result gets the attribute `ray`, where the host ran (FR-023, research R13). Subtask
+    results do not.
+    """
     results = _attach_stand_ins(rebuild_results(event.results, task.host, task.name), stand_ins)
     top = results[0]
+    setattr(top, RAY_ATTRIBUTE, event.location)
     for entry in results[1:]:
         task.results.append(entry)
     return top

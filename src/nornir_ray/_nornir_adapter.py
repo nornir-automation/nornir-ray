@@ -18,6 +18,7 @@ from nornir.core.task import MultiResult, PartialResult, Result, Task
 from ray import cloudpickle
 
 from nornir_ray.errors import TaskNotSerializableError
+from nornir_ray.results import RAY_ATTRIBUTE
 from nornir_ray.settings import HostSettings
 from nornir_ray.wire import OperationCall, TaskCall, task_qualname
 
@@ -126,9 +127,16 @@ class RemoteTask(Task):
         self._prepare_call(host, asynchronous=True)
 
     def _check_result(self, result: Result) -> Result:
-        """Run the output check of `inner` on the driver; an Operation checks its output model here."""
+        """Run the output check of `inner` on the driver; an Operation checks its output model here.
+
+        When the check replaces the result, the new result keeps the `ray` attribute (FR-023).
+        """
         self.inner.host = self.host
-        return self.inner._check_result(result)
+        checked = self.inner._check_result(result)
+        location = getattr(result, RAY_ATTRIBUTE, None)
+        if checked is not result and location is not None:
+            setattr(checked, RAY_ATTRIBUTE, location)
+        return checked
 
     def _prepare_call(self, host: Host, asynchronous: bool) -> None:
         """Build the host's call from `inner`, once `inner` selected its task and input, and put the relay in place."""

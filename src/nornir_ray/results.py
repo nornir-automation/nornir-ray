@@ -13,3 +13,7 @@ class RunLocation:
     node_name: str
     site: str | None
     worker_id: str
+
+
+#: Name of the attribute that holds a `RunLocation` on each host's top-level result.
+RAY_ATTRIBUTE = "ray"

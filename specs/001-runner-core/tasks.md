@@ -239,12 +239,12 @@ Nobody could be asked while writing this file, so these points were decided here
 
 ### Tests for User Story 6 (write first, must fail)
 
-- [ ] T070 [P] [US6] Location test in `tests/integration/test_location.py`: `result[host][0].ray` is a `RunLocation` with the node ID and name of the node that ran the host, the site from `ray.site` (inherited from a group and from defaults), the site from another data key with `site_key`, `None` for a host with no site, and a `worker_id` of the form `<node_id>/<n>`; subtask results have no `ray` attribute; results recorded without a worker result (deadline, worker died, cancelled before start) have none; an Operation output check that replaces the result keeps `ray` (spec story 6; FR-023; research R13)
+- [X] T070 [P] [US6] Location test in `tests/integration/test_location.py`: `result[host][0].ray` is a `RunLocation` with the node ID and name of the node that ran the host, the site from `ray.site` (inherited from a group and from defaults), the site from another data key with `site_key`, `None` for a host with no site, and a `worker_id` of the form `<node_id>/<n>`; subtask results have no `ray` attribute; results recorded without a worker result (deadline, worker died, cancelled before start) have none; an Operation output check that replaces the result keeps `ray` (spec story 6; FR-023; research R13)
 
 ### Implementation for User Story 6
 
-- [ ] T071 [US6] Set `result.ray` from `WireFinal.location` on the top-level result in the sync and async relays in `src/nornir_ray/relay.py`, and fill the location on the worker in `src/nornir_ray/worker.py` from the actor's node and `TaskCall.site` (`data-model.md` `RunLocation.node_id`, `RunLocation.node_name`, `RunLocation.site`, `RunLocation.worker_id`)
-- [ ] T072 [US6] Copy the `ray` attribute to the new result when an Operation's output check replaces it, in `RemoteTask._check_result` in `src/nornir_ray/_nornir_adapter.py`
+- [X] T071 [US6] Set `result.ray` from `WireFinal.location` on the top-level result in the sync and async relays in `src/nornir_ray/relay.py`, and fill the location on the worker in `src/nornir_ray/worker.py` from the actor's node and `TaskCall.site` (`data-model.md` `RunLocation.node_id`, `RunLocation.node_name`, `RunLocation.site`, `RunLocation.worker_id`)
+- [X] T072 [US6] Copy the `ray` attribute to the new result when an Operation's output check replaces it, in `RemoteTask._check_result` in `src/nornir_ray/_nornir_adapter.py`
 
 **Checkpoint**: all user stories pass their tests.
 
