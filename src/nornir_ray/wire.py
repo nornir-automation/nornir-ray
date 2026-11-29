@@ -1,0 +1,233 @@
+"""What the driver sends to a worker for one host, and what the worker streams back.
+
+Types follow data-model.md "TaskCall and OperationCall" and "Wire events". Exceptions raised
+on a worker cross the process boundary in a portable form (research R11):
+
+1. as is, when the exception pickles and unpickles;
+2. otherwise as an `ExceptionPayload`, rebuilt on the driver without calling the constructor
+   (needed for Nornir exceptions whose constructor takes other arguments than the message);
+3. otherwise as `RemoteTaskError(type_name, message, host)`.
+"""
+
+from __future__ import annotations
+
+import importlib
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from nornir.core.configuration import Config
+from nornir.core.inventory import Host
+from nornir.core.task import Result
+from ray import cloudpickle
+
+from nornir_ray.errors import RemoteTaskError
+from nornir_ray.results import RunLocation
+
+
+@dataclass(frozen=True)
+class OperationCall:
+    """The Operation part of a call: the task and input selected on the driver for one host."""
+
+    operation: str
+    platform: str
+    connection: str
+    task_qualname: str
+    input: Any
+
+
+def _new_call_id() -> str:
+    return uuid.uuid4().hex
+
+
+@dataclass(frozen=True, kw_only=True)
+class TaskCall:
+    """One host's call, sent from the driver to the worker that serves the host."""
+
+    host: Host
+    fingerprint: str
+    site: str | None
+    fn: Callable[..., Any] | None
+    params: dict[str, Any]
+    operation: OperationCall | None
+    asynchronous: bool
+    name: str
+    severity_level: int
+    global_dry_run: bool
+    config: Config
+    call_id: str = field(default_factory=_new_call_id)
+
+
+# Portable exceptions
+
+
+@dataclass(frozen=True)
+class ExceptionPayload:
+    """An exception that does not survive pickling, reduced to its type, `args` and attributes."""
+
+    module: str
+    qualname: str
+    args: tuple[Any, ...]
+    state: dict[str, Any]
+    message: str
+    host: str
+
+    @property
+    def type_name(self) -> str:
+        return _qualified_name(self.module, self.qualname)
+
+
+#: What an exception becomes on the wire.
+PortableException = BaseException | ExceptionPayload
+
+
+def _qualified_name(module: str, qualname: str) -> str:
+    return qualname if module == "builtins" else f"{module}.{qualname}"
+
+
+def _type_name(error: BaseException) -> str:
+    return _qualified_name(type(error).__module__, type(error).__qualname__)
+
+
+def _message(error: BaseException) -> str:
+    try:
+        return str(error)
+    except Exception:  # a broken __str__ must not hide the original failure
+        return repr(error.args)
+
+
+def _survives_pickling(error: BaseException) -> bool:
+    try:
+        rebuilt = cloudpickle.loads(cloudpickle.dumps(error))
+    except Exception:  # any failure means the exception cannot travel as is
+        return False
+    return type(rebuilt) is type(error)
+
+
+def _payload(error: BaseException, host: str) -> ExceptionPayload | None:
+    payload = ExceptionPayload(
+        module=type(error).__module__,
+        qualname=type(error).__qualname__,
+        args=tuple(error.args),
+        state=dict(getattr(error, "__dict__", {})),
+        message=_message(error),
+        host=host,
+    )
+    try:
+        rebuilt = _rebuild(cloudpickle.loads(cloudpickle.dumps(payload)))
+    except Exception:  # any failure means the payload cannot travel
+        return None
+    return payload if type(rebuilt) is type(error) else None
+
+
+def _rebuild(payload: ExceptionPayload) -> BaseException:
+    target: Any = importlib.import_module(payload.module)
+    for part in payload.qualname.split("."):
+        target = getattr(target, part)
+    if not (isinstance(target, type) and issubclass(target, BaseException)):
+        raise TypeError(f"{payload.type_name} is not an exception type")
+    error = target.__new__(target)
+    error.args = payload.args
+    error.__dict__.update(payload.state)
+    return error
+
+
+def to_portable(error: BaseException | None, host: str) -> PortableException | None:
+    """Return `error` in a form that can be sent from a worker to the driver for `host`."""
+    if error is None:
+        return None
+    if _survives_pickling(error):
+        return error
+    payload = _payload(error, host)
+    if payload is not None:
+        return payload
+    return RemoteTaskError(_type_name(error), _message(error), host)
+
+
+def from_portable(portable: PortableException | None) -> BaseException | None:
+    """Return the exception that `to_portable` sent; `RemoteTaskError` when it cannot be rebuilt."""
+    if not isinstance(portable, ExceptionPayload):
+        return portable
+    try:
+        return _rebuild(portable)
+    except Exception:  # the type may be missing on the driver
+        return RemoteTaskError(portable.type_name, portable.message, portable.host)
+
+
+# Results and events
+
+
+@dataclass(frozen=True)
+class WireResult:
+    """A Nornir `Result` without its host, with its exception in portable form."""
+
+    name: str | None
+    result: Any
+    changed: bool
+    diff: str
+    failed: bool
+    exception: PortableException | None
+    severity_level: int
+
+    @classmethod
+    def from_result(cls, result: Result, host: str) -> WireResult:
+        return cls(
+            name=result.name,
+            result=result.result,
+            changed=result.changed,
+            diff=result.diff,
+            failed=result.failed,
+            exception=to_portable(result.exception, host),
+            severity_level=result.severity_level,
+        )
+
+    def to_result(self, host: Host) -> Result:
+        result: Result = Result(
+            host=host,
+            result=self.result,
+            changed=self.changed,
+            diff=self.diff,
+            failed=self.failed,
+            exception=from_portable(self.exception),
+            severity_level=self.severity_level,
+        )
+        result.name = self.name
+        return result
+
+
+@dataclass(frozen=True)
+class WirePartial:
+    """A partial result reported by the task; the driver yields it as a `PartialResult`."""
+
+    result: Any
+    progress: Any
+
+
+@dataclass(frozen=True)
+class WireSubtaskStarted:
+    """A subtask started on the worker; the driver calls `subtask_instance_started`."""
+
+    name: str
+    severity_level: int
+    params: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class WireSubtaskCompleted:
+    """A subtask completed on the worker; the driver calls `subtask_instance_completed`."""
+
+    name: str
+    results: list[WireResult]
+
+
+@dataclass(frozen=True)
+class WireFinal:
+    """The last event of a call: the top result followed by the subtask results, and where it ran."""
+
+    results: list[WireResult]
+    location: RunLocation
+
+
+#: Any event a worker streams back for one call.
+WireEvent = WirePartial | WireSubtaskStarted | WireSubtaskCompleted | WireFinal

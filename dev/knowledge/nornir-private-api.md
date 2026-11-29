@@ -12,6 +12,30 @@ of each gap below, then open issues in
 APIs. No issue has been opened yet. Aim to finish before Nornir 3.7.0 final, while the
 runner API can still change.
 
+## Private code used in `_nornir_adapter.py`
+
+`tests/unit/test_private_api_boundary.py` fails when a private name used in the adapter
+is missing from this list, or when another module of `src/nornir_ray/` uses private
+Nornir code.
+
+### `detach_host(host)`
+
+Each call to a worker carries a copy of the host without its sessions (research R5 of
+`specs/001-runner-core`). The copy is made with `copy.copy(host)`, which shares the
+inventory data, then the public `connections` dict and the three private session caches
+below are replaced with empty dicts. Without this, the copy would share the driver's open
+sessions, which cannot be pickled, and a session opened on the copy would also appear on
+the driver's host.
+
+| Private attribute of `Host` | What Nornir keeps in it | Why the adapter writes it |
+|-----------------------------|-------------------------|---------------------------|
+| `_async_connections` | Connections opened through `aopen_connection` / `aget_connection` | Empty it so the copy holds no asyncio session of the driver |
+| `_capability_connections` | The capability state (plugin, declared capabilities, mode) of each connection opened through a capability-aware plugin | Empty it so `connection_mode()` and the other lookups on the copy do not see the driver's connections |
+| `_opening` | One `asyncio.Future` for each connection being opened asynchronously | Empty it so the copy does not wait on a future that belongs to the driver's event loop |
+
+`host_fingerprint(host)` uses only `detach_host` and `ray.cloudpickle`, no further
+private code.
+
 ## Gaps found so far
 
 | Gap | Private code used | Found in |
