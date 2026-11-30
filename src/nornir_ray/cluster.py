@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import atexit
 import logging
-import os
 import socket
 import threading
 import time
@@ -39,11 +38,6 @@ from nornir_ray.pool import PoolSettings, WorkerPool
 from nornir_ray.settings import RunnerSettings
 
 logger = logging.getLogger(__name__)
-
-#: Under `uv run`, Ray would otherwise build a uv environment for each worker; with `0`,
-#: workers use the driver's environment (research R9).
-UV_RUNTIME_ENV_VARIABLE = "RAY_ENABLE_UV_RUN_RUNTIME_ENV"
-
 
 #: Text of the error `ray.init(address=...)` raises when no Ray node runs on this machine.
 _NO_LOCAL_NODE_MARKER = "trying to resolve node to connect to"
@@ -114,7 +108,6 @@ def acquire(settings: RunnerSettings) -> None:
 def _use_or_start_local() -> None:
     if ray.is_initialized():
         return
-    os.environ.setdefault(UV_RUNTIME_ENV_VARIABLE, "0")
     if threading.current_thread() is threading.main_thread():
         ray.init(address="local", include_dashboard=False)
     else:
@@ -210,7 +203,6 @@ def connect(address: str, connect_timeout: float) -> None:
             address, f"no TCP connection within {connect_timeout:g} seconds: {error}"
         ) from error
 
-    os.environ.setdefault(UV_RUNTIME_ENV_VARIABLE, "0")
     attempt = _ConnectAttempt(address)
     attempt.start()
     attempt.join(max(deadline - time.monotonic(), 0.0))

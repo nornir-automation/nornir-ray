@@ -18,7 +18,8 @@ import os
 
 # Ray reads this setting once, when it is imported, so it must be set before `import ray`.
 # Under `uv run`, Ray would otherwise copy the project, with its `.venv`, into the session
-# folder of every Ray it starts, and build a uv environment for each worker (research R9).
+# folder of every Ray it starts, and build a uv environment for each worker (ADR 0002).
+# `nornir_ray` sets it too, but this module imports Ray first.
 os.environ.setdefault("RAY_ENABLE_UV_RUN_RUNTIME_ENV", "0")
 
 import importlib

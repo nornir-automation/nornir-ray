@@ -234,6 +234,8 @@ breaks the sessions of every other host on the worker, against spec story 5, sce
 - Before `ray.init`, set `RAY_ENABLE_UV_RUN_RUNTIME_ENV=0` with `os.environ.setdefault`, so
   under `uv run` workers use the driver's environment (carried over from the prototype, but
   at connect time rather than at import, so importing the package changes nothing).
+  Superseded by `dev/adr/0002-turn-off-ray-uv-runtime-env-at-import.md`: Ray reads the
+  variable only when `ray` is imported, so the package sets it in `nornir_ray/__init__.py`.
 - The prototype's private Ray parameter `ray.init(_node_ip_address=...)` is not used. If a
   lab setup needs it, it is a later decision.
 

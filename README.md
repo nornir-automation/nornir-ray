@@ -26,6 +26,11 @@ driver): `nornir-ray`, the connection plugins and the packages that define your 
 runner does not send packages to the workers. Functions defined in the script itself, or in a
 notebook, are sent with the task.
 
+When it is imported, `nornir_ray` sets `RAY_ENABLE_UV_RUN_RUNTIME_ENV=0` unless the variable is
+already set. Under `uv run`, workers then use the driver's environment, and Ray does not build a
+uv environment for each worker. Ray reads this variable only when `ray` is first imported: if
+your script imports `ray` before `nornir_ray`, set the variable before you start the script.
+
 ## Selecting the runner
 
 In the Nornir configuration:

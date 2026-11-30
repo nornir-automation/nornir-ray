@@ -85,7 +85,7 @@ Decisions flagged by each chunk:
   - The test checks that `ray` is absent only on hosts that never started, because of a cancellation race.
 - Phase 9:
   - T077 found and fixed a defect: a local Ray started outside the main thread died when that thread ended. The fix is the `_LocalRayKeeper` thread.
-  - Not fixed, pending a decision: `RAY_ENABLE_UV_RUN_RUNTIME_ENV` set by the runner has no effect.
+  - Not fixed during the run, pending a decision: `RAY_ENABLE_UV_RUN_RUNTIME_ENV` set by the runner has no effect. Fixed afterwards, see ADR 0002.
   - `quickstart.md` scenario 4 is stricter than the spec about when `RunnerSettingsError` is raised.
   - The README installs from a checkout.
   - The quickstart hand checks for scenarios 1 to 5 are recorded with their outcomes.
@@ -505,8 +505,9 @@ None. All 77 tasks in `tasks.md` are ticked.
 ## Review findings
 
 Update after the run: six of the seven medium findings were fixed afterwards, each with a test
-that failed first. The finding on `RAY_ENABLE_UV_RUN_RUNTIME_ENV` is still open: Ray reads the
-variable once, when `ray` is imported. The test suite now sets it before importing Ray; without
+that failed first. The finding on `RAY_ENABLE_UV_RUN_RUNTIME_ENV` was fixed as decided in
+`dev/adr/0002-turn-off-ray-uv-runtime-env-at-import.md`: Ray reads the variable once, when `ray`
+is imported, so `nornir_ray/__init__.py` sets it before any module of the package imports Ray. The test suite now sets it before importing Ray; without
 it, every test Ray session copied the project's `.venv` into its session folder, which caused the
 `/tmp` disk quota failure of the first Phase 7 attempt.
 
@@ -522,7 +523,7 @@ The `pr-review-toolkit` agents were not available, so the review ran through the
 | medium | src/nornir_ray/worker.py | 466, 487 | If building or sending the `WireFinal` raises inside `work()`, the error stays in an unread future or job and is not logged. The stream then waits forever and keeps the host's admission place and slot lock | fixed: `WireFinal` with the error, or the stream ends |
 | medium | src/nornir_ray/relay.py | 218 | `stand_ins` is keyed by subtask name, so a task that runs the same subtask more than once can rebuild a `NornirSubTaskError` against the wrong stand-in. No test covers this | fixed: stand-ins by subtask number |
 | medium | src/nornir_ray/runner.py | 151 | If `aexecute` is cancelled while `asyncio.to_thread(self._start_run)` runs, the thread still calls `pool.place()`. The lease is never released, so the pool can never retire those workers | fixed: `_StartHandoff` |
-| medium | src/nornir_ray/cluster.py | — | `RAY_ENABLE_UV_RUN_RUNTIME_ENV` set by the runner has no effect (already recorded in the Phase 9 chunk). Under `uv run` the user must set it, which goes against SC-002. Needs a decision before release | deferred |
+| medium | src/nornir_ray/cluster.py | — | `RAY_ENABLE_UV_RUN_RUNTIME_ENV` set by the runner has no effect (already recorded in the Phase 9 chunk). Under `uv run` the user must set it, which goes against SC-002. Needs a decision before release | fixed (ADR 0002) |
 | low | src/nornir_ray/runner.py | 92 | Deadlines from the Nornir configuration do not apply to a runner created in code. Allowed by FR-007 and documented in the README. `RunnerSettings.per_host_timeout` and `RunnerSettings.timeout` are merged but never read | deferred |
 | low | src/nornir_ray/relay.py | 176 | When a sync run is stopped on the driver (`RunInterruptedError`), the relay sends no `cancel`, so the task keeps running on the worker | deferred |
 | low | src/nornir_ray/worker.py | 300-302 | `TaskWorker._hosts` is changed from the `control` loop (`abandon`, `close`) and the main loop (`_slot`) without a shared lock. `close` at the same time as `abandon` can raise `KeyError` | deferred |
@@ -541,7 +542,7 @@ The `pr-review-toolkit` agents were not available, so the review ran through the
   - The one high finding was downgraded to low because FR-007 allows the behavior.
   - The medium findings about `host.data` changes that the driver does not see, the sync relay that waits with no time limit after a cancel, the errors that `work()` does not log, and the lease that leaks when `aexecute` is cancelled describe behavior that can hang a run or differ from `ThreadedRunner`.
 - Review mode is `command`, not `plugin`: the `pr-review-toolkit` agents were not available in this harness. The `/code-review` skill does not take an effort level, so the `medium` level passed to it had no effect.
-- `RAY_ENABLE_UV_RUN_RUNTIME_ENV` has no effect when the runner sets it. Both available fixes reverse a recorded decision: research R9 (no change at import), or the rule against private Ray code. This needs a decision before release.
+- `RAY_ENABLE_UV_RUN_RUNTIME_ENV` has no effect when the runner sets it. Both available fixes reverse a recorded decision: research R9 (no change at import), or the rule against private Ray code. Decided in ADR 0002: the package sets it when it is imported.
 - Blocked chunk: the first Phase 7 attempt blocked all 11 tasks because of the `/tmp/claude-1000` disk quota. The later chunks completed them. Phases 5 and 6 ran their tests with `RAY_TMPDIR` on the home disk for the same reason.
 - Departures from the contracts:
   - `concurrency_groups` is set in the `ray.remote` decorator, not in `.options()` as `contracts/worker-protocol.md` says.
@@ -553,7 +554,7 @@ The `pr-review-toolkit` agents were not available, so the review ran through the
 
 ## Suggested next steps
 
-1. Decide how to handle `RAY_ENABLE_UV_RUN_RUNTIME_ENV`, and record the decision as an ADR in `dev/adr/`, because both fixes reverse a recorded decision.
+1. Done: `RAY_ENABLE_UV_RUN_RUNTIME_ENV` is handled as recorded in ADR 0002.
 2. Address the medium review findings, starting with the ones that can hang a run: the unlogged error in `work()`, the lease that leaks when `aexecute` is cancelled, and the sync relay that waits with no time limit after a cancel.
 3. Decide whether a task's changes to `host.data` must reach the driver, and either implement that or document the difference from `ThreadedRunner`.
 4. Fix the small findings: the stale `tests/test_package.py` path in `tasks.md`, the wrong source in `RunnerSettingsError` for `InitNornir` options, and the unused code.
