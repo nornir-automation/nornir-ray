@@ -7,9 +7,19 @@ awaits the worker's stream on the caller's event loop. In both, partial results 
 subtask events fire the processors' subtask hooks with a stand-in subtask, and the final
 event gives the subtask results and the top result.
 
+Subtask events carry the number the worker gave the subtask, so each event reaches the stand-in
+of its own subtask, also when subtasks run at the same time or share a name.
+
+When the task changed `host.data` on the worker, the final event carries the new data: the
+relay applies it to the driver's host, as `ThreadedRunner` leaves the task's change in the
+inventory, and records the host's new fingerprint in `HostDataChanges`, so the host's next call
+tells the worker that its copy already matches.
+
 Cancellation (research R6): the run's cancel callback sends `cancel` for every call still
-running. A cancelled relay waits for the worker's final result, so the host's record holds the
-subtask results completed before the interruption, as with the built-in runners. Deadlines
+running. A cancelled relay waits up to `CANCEL_GRACE` seconds for the worker's final result, so
+the host's record holds the subtask results completed before the interruption, as with the
+built-in runners. A sync call whose task reaches no checkpoint in that time is abandoned, as
+after a deadline. Deadlines
 (research R7): a sync relay whose host passed its deadline sends `abandon` and returns at once,
 since Nornir already recorded the host; an async deadline cancels the relay, which is handled
 as a cancellation.
@@ -20,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import time
 from collections.abc import AsyncGenerator, Callable, Generator
 from dataclasses import dataclass, field
 from typing import Any
@@ -31,11 +42,12 @@ from ray.exceptions import ActorUnavailableError, RayActorError
 
 from nornir_ray._nornir_adapter import (
     complete_stand_in_subtask,
+    host_fingerprint,
     report_subtask_partial,
     start_stand_in_subtask,
 )
 from nornir_ray.errors import WorkerDiedError
-from nornir_ray.pool import Placement
+from nornir_ray.pool import HostDataChanges, Placement
 from nornir_ray.results import RAY_ATTRIBUTE
 from nornir_ray.wire import (
     SubtaskName,
@@ -69,7 +81,7 @@ def _ignore_release(placement: Placement) -> None:
 #: Seconds the sync relay waits for the next event before it calls `task.checkpoint()` again.
 POLL_INTERVAL = 0.2
 
-#: Seconds a cancelled async relay waits for the worker's final result (research R6).
+#: Seconds a cancelled relay waits for the worker's final result (research R6).
 CANCEL_GRACE = 5.0
 
 
@@ -106,20 +118,23 @@ class RunDispatcher:
     on_finished: Callable[[Placement], None] = _ignore_release
     stopped: threading.Event = field(default_factory=threading.Event)
     calls: RunningCalls = field(default_factory=RunningCalls)
+    data_changes: HostDataChanges = field(default_factory=HostDataChanges)
 
     def relay(self, call: TaskCall) -> Callable[..., Any]:
+        call = self.data_changes.replacing(call)
         identity = self.placement.assignment[call.host.name]
         worker = WorkerRef(identity, self.placement.workers[identity], self.on_worker_died)
+        changes = self.data_changes
         if call.asynchronous:
 
             async def arelay(task: Task, **_params: Any) -> AsyncGenerator[PartialResult | Result, None]:
-                async for item in async_relay(task, call, worker, self.calls):
+                async for item in async_relay(task, call, worker, self.calls, changes):
                     yield item
 
             return arelay
 
         def relay(task: Task, **_params: Any) -> Generator[PartialResult, None, Result]:
-            return sync_relay(task, call, worker, self.stopped, self.calls)
+            return sync_relay(task, call, worker, self.stopped, self.calls, changes)
 
         return relay
 
@@ -192,36 +207,50 @@ def _next_event(stream: Any, task: Task, stopped: threading.Event) -> WireEvent 
 class _CallEvents:
     """Turns the wire events of one host's call into what Nornir expects from `task`, the host's `RemoteTask`."""
 
-    def __init__(self, task: Task) -> None:
+    def __init__(self, task: Task, call: TaskCall, data_changes: HostDataChanges) -> None:
         self.task = task
         self.host = task.host
-        self.subtasks: list[Task] = []
-        self.stand_ins: dict[str, Task] = {}
+        self.call = call
+        self.data_changes = data_changes
+        #: The stand-ins of the call's subtasks, by the number the worker gave each subtask.
+        self.stand_ins: dict[int, Task] = {}
 
     def handle(self, event: WireEvent) -> PartialResult | Result | None:
         """Handle `event`; return a top-level partial result to report, the top result, or `None`.
 
-        Subtask events fire the processors' subtask hooks with a stand-in subtask, and a subtask's
-        partial results are reported through its stand-in. The final event adds the subtask
-        results to `task.results` and gives the top result.
+        Subtask events fire the processors' subtask hooks with the stand-in of their subtask,
+        and a subtask's partial results are reported through its stand-in. The final event
+        adds the subtask results to `task.results`, applies the task's change to `host.data`,
+        and gives the top result.
         """
         host = self.host
         if isinstance(event, WirePartial):
             partial = PartialResult(host, event.result, event.progress)
-            if not self.subtasks:
+            stand_in = None if event.subtask is None else self.stand_ins.get(event.subtask)
+            if stand_in is None:
                 return partial
-            report_subtask_partial(self.subtasks[-1], partial)
+            report_subtask_partial(stand_in, partial)
         elif isinstance(event, WireSubtaskStarted):
-            parent = self.subtasks[-1] if self.subtasks else self.task
-            subtask = start_stand_in_subtask(parent, host, event.name, event.severity_level, event.params)
-            self.subtasks.append(subtask)
-            self.stand_ins[event.name] = subtask
+            parent = self.stand_ins.get(event.parent, self.task) if event.parent is not None else self.task
+            stand_in = start_stand_in_subtask(parent, host, event.name, event.severity_level, event.params)
+            self.stand_ins[event.subtask] = stand_in
         elif isinstance(event, WireSubtaskCompleted):
-            results = _attach_stand_ins(rebuild_results(event.results, host, event.name), self.stand_ins)
-            complete_stand_in_subtask(self.subtasks.pop(), results)
+            stand_in = self.stand_ins.get(event.subtask)
+            if stand_in is not None:
+                results = _attach_stand_ins(rebuild_results(event.results, host, event.name), self.stand_ins)
+                complete_stand_in_subtask(stand_in, results)
         elif isinstance(event, WireFinal):
+            self._apply_data(event)
             return _final_result(self.task, event, self.stand_ins)
         return None
+
+    def _apply_data(self, event: WireFinal) -> None:
+        """Put the task's change to `host.data` in the driver's host, and record the host's new fingerprint."""
+        if event.data is None:
+            return
+        self.host.data.clear()
+        self.host.data.update(event.data)
+        self.data_changes.record(self.host.name, self.call.fingerprint, host_fingerprint(self.host))
 
     def missing_final(self) -> RuntimeError:
         msg = f"the worker ended the call for host {self.host.name!r} without a final result"
@@ -229,7 +258,12 @@ class _CallEvents:
 
 
 def sync_relay(
-    task: Task, call: TaskCall, worker: WorkerRef, stopped: threading.Event, calls: RunningCalls
+    task: Task,
+    call: TaskCall,
+    worker: WorkerRef,
+    stopped: threading.Event,
+    calls: RunningCalls,
+    data_changes: HostDataChanges | None = None,
 ) -> Generator[PartialResult, None, Result]:
     """Run `call` on `worker` and relay its events for `task`, the host's `RemoteTask`.
 
@@ -238,11 +272,12 @@ def sync_relay(
     worker dies, raises `WorkerDiedError` for the host and empties the worker's slot.
 
     When the host is cancelled (`TaskCancelledError` from a checkpoint), sends `cancel`, waits
-    for the worker's final result to add the completed subtask results to `task.results`, then
-    raises the cancellation. When the host passes its deadline (`TaskTimeoutError`), sends
-    `abandon` and raises at once: Nornir already recorded the host (research R6, R7).
+    up to `CANCEL_GRACE` seconds for the worker's final result to add the completed subtask
+    results to `task.results`, then raises the cancellation; past that time, sends `abandon`.
+    When the host passes its deadline (`TaskTimeoutError`), sends `abandon` and raises at once:
+    Nornir already recorded the host (research R6, R7).
     """
-    events = _CallEvents(task)
+    events = _CallEvents(task, call, data_changes or HostDataChanges())
     stream = worker.handle.run.remote(call)
     calls.add(call.call_id, worker)
     try:
@@ -273,17 +308,38 @@ def _await_final(stream: Any, events: _CallEvents, worker: WorkerRef, stopped: t
     """Handle the events of a cancelled call until its final result, which adds its subtask results.
 
     Top-level partial results are dropped: the host is already interrupted. The task stops at
-    its next checkpoint on the worker, as with `ThreadedRunner`, so this waits as long as the
-    task runs until then.
+    its next checkpoint on the worker, as with `ThreadedRunner`. When it reaches none within
+    `CANCEL_GRACE` seconds, the call is abandoned: the worker drops the host's slot and counts
+    the thread until it returns, as after a deadline (research R7).
     """
-    while True:
+    deadline = time.monotonic() + CANCEL_GRACE
+    while not stopped.is_set():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            worker.abandon(events.call.call_id)
+            logger.warning(
+                "Host %r: the cancelled task reached no checkpoint within %g seconds; its call is abandoned",
+                events.host.name,
+                CANCEL_GRACE,
+            )
+            return
         try:
-            event = _next_event(stream, events.task, stopped)
+            ready, _ = ray.wait([stream], timeout=min(POLL_INTERVAL, left))
+            if not ready:
+                continue
+            try:
+                event = _get_event(next(stream))
+            except StopIteration:
+                return
         except WORKER_GONE_ERRORS as error:
             worker.died(events.host.name, error)
             return
-        if event is None or isinstance(events.handle(event), Result):
+        if isinstance(events.handle(event), Result):
             return
+
+
+def _get_event(ref: Any) -> WireEvent:
+    return ray.get(ref)
 
 
 class _StreamEnd:
@@ -308,7 +364,11 @@ async def _pump(stream: Any, queue: asyncio.Queue[WireEvent | BaseException | _S
 
 
 async def async_relay(
-    task: Task, call: TaskCall, worker: WorkerRef, calls: RunningCalls
+    task: Task,
+    call: TaskCall,
+    worker: WorkerRef,
+    calls: RunningCalls,
+    data_changes: HostDataChanges | None = None,
 ) -> AsyncGenerator[PartialResult | Result, None]:
     """Run `call` on `worker` and relay its events for `task`, on the caller's event loop.
 
@@ -320,7 +380,7 @@ async def async_relay(
     up to `CANCEL_GRACE` seconds for the worker's final result to add the completed subtask
     results to `task.results`, then re-raises the cancellation (research R6).
     """
-    events = _CallEvents(task)
+    events = _CallEvents(task, call, data_changes or HostDataChanges())
     queue: asyncio.Queue[WireEvent | BaseException | _StreamEnd] = asyncio.Queue()
     pump = asyncio.ensure_future(_pump(worker.handle.run.remote(call), queue))
     calls.add(call.call_id, worker)
@@ -374,19 +434,21 @@ async def _await_final_async(
             waiter.cancel()
 
 
-def _attach_stand_ins(results: MultiResult, stand_ins: dict[str, Task]) -> MultiResult:
-    """Put the stand-in subtasks in the rebuilt `NornirSubTaskError`s of `results`, by subtask name."""
+def _attach_stand_ins(results: MultiResult, stand_ins: dict[int, Task]) -> MultiResult:
+    """Put the stand-in subtasks in the rebuilt `NornirSubTaskError`s of `results`, by subtask number."""
     for entry in results:
         if isinstance(entry, MultiResult):
             _attach_stand_ins(entry, stand_ins)
             continue
         error = entry.exception
         if isinstance(error, NornirSubTaskError) and isinstance(error.task, SubtaskName):
-            error.task = stand_ins.get(error.task.name, error.task)
+            number = error.task.subtask_id
+            if number is not None and number in stand_ins:
+                error.task = stand_ins[number]
     return results
 
 
-def _final_result(task: Task, event: WireFinal, stand_ins: dict[str, Task]) -> Result:
+def _final_result(task: Task, event: WireFinal, stand_ins: dict[int, Task]) -> Result:
     """Add the subtask results of `event` to `task.results` and return its top result.
 
     The top result gets the attribute `ray`, where the host ran (FR-023, research R13). Subtask

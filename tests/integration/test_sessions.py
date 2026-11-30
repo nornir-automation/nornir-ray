@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from nornir.core import Nornir
 from nornir.core.task import AggregatedResult
 from sim import counter, tasks
 from sim.inventory import host_dicts, make_nornir
@@ -159,3 +160,49 @@ def test_the_number_of_workers_is_workers_per_node(make_runner: MakeRunner) -> N
     _assert_no_failure(result)
     assert len(set(_workers_by_host(result).values())) == 3
     assert len(runner.worker_ids) == 3
+
+
+def _runs_in_data(nr: Nornir) -> dict[str, object]:
+    return {name: host.data.get("runs") for name, host in nr.inventory.hosts.items()}
+
+
+def test_a_change_to_host_data_reaches_the_driver_and_keeps_the_session(make_runner: MakeRunner) -> None:
+    # As with `ThreadedRunner`, the task's change to `host.data` is in the driver's inventory
+    # after the run. The worker's copy matches it, so the next run keeps the session.
+    nr = make_nornir(HOSTS, runner=make_runner(**POOL))
+
+    first = nr.run(tasks.count_runs_in_data)
+    _assert_no_failure(first)
+    assert _runs_in_data(nr) == dict.fromkeys(host_dicts(HOSTS), 1)
+
+    second = nr.run(tasks.count_runs_in_data)
+    _assert_no_failure(second)
+    assert _runs_in_data(nr) == dict.fromkeys(host_dicts(HOSTS), 2)
+    assert {name: hosts[0].result for name, hosts in second.items()} == dict.fromkeys(host_dicts(HOSTS), 2)
+    assert counter.opens() == dict.fromkeys(host_dicts(HOSTS), 1)
+    assert counter.closes() == {}
+
+
+def test_an_async_change_to_host_data_reaches_the_driver_and_keeps_the_session(make_runner: MakeRunner) -> None:
+    nr = make_nornir(HOSTS, runner=make_runner(**POOL))
+
+    _assert_no_failure(asyncio.run(nr.arun(tasks.acount_runs_in_data)))
+    _assert_no_failure(asyncio.run(nr.arun(tasks.acount_runs_in_data)))
+
+    assert _runs_in_data(nr) == dict.fromkeys(host_dicts(HOSTS), 2)
+    assert counter.opens() == dict.fromkeys(host_dicts(HOSTS), 1)
+    assert counter.closes() == {}
+
+
+def test_a_driver_change_after_a_task_change_still_reopens_the_session(make_runner: MakeRunner) -> None:
+    nr = make_nornir(HOSTS, runner=make_runner(**POOL))
+    _assert_no_failure(nr.run(tasks.count_runs_in_data))
+
+    nr.inventory.hosts["host0002"].data["changed"] = True
+    _assert_no_failure(nr.run(tasks.count_runs_in_data))
+
+    expected = dict.fromkeys(host_dicts(HOSTS), 1)
+    expected["host0002"] = 2
+    assert counter.opens() == expected
+    assert counter.closes() == {"host0002": 1}
+    assert _runs_in_data(nr) == dict.fromkeys(host_dicts(HOSTS), 2)

@@ -61,3 +61,34 @@ def test_unpicklable_exception_arrives_as_remote_task_error(ray_runner: RayRunne
         assert error.type_name == "sim.tasks.UnpicklableError"
         assert error.message == f"cannot pickle me on {host}"
         assert error.host == host
+
+
+def _guarded_runner() -> RayRunner:
+    # Same pool as `ray_runner`; the deadline only stops the test from waiting forever.
+    return RayRunner(workers_per_node=2, per_host_timeout=20)
+
+
+def test_sync_result_the_worker_cannot_send_fails_only_its_host(ray_runner: RayRunner) -> None:
+    # The worker fails to turn the result into wire events; the host fails with that error
+    # instead of the run waiting forever for a final result.
+    runner = _guarded_runner()
+    try:
+        result = make_nornir(HOSTS, runner=runner).run(tasks.return_unreadable)
+    finally:
+        runner.close()
+
+    assert result.failed_hosts.keys() == set(result.keys())
+    for host_results in result.values():
+        assert "cannot read diff" in str(host_results[0].exception)
+
+
+def test_async_result_the_worker_cannot_send_fails_only_its_host(ray_runner: RayRunner) -> None:
+    runner = _guarded_runner()
+    try:
+        result = asyncio.run(make_nornir(HOSTS, runner=runner).arun(tasks.areturn_unreadable))
+    finally:
+        runner.close()
+
+    assert result.failed_hosts.keys() == set(result.keys())
+    for host_results in result.values():
+        assert "cannot read diff" in str(host_results[0].exception)

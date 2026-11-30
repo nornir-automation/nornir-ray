@@ -23,6 +23,8 @@ from sim import counter, tasks
 from sim.compare import RecordingProcessor, assert_same_aggregated, assert_same_processor_events
 from sim.inventory import make_nornir
 
+from nornir_ray.relay import CANCEL_GRACE
+
 from .conftest import MakeRunner
 
 pytestmark = pytest.mark.usefixtures("session_counter")
@@ -127,3 +129,22 @@ def test_cancelled_async_run_stops_at_the_awaited_call_and_keeps_workers_and_ses
     assert _workers(nr) == workers_before
     assert not asyncio.run(nr.arun(tasks.ause_connection, on_failed=True)).failed
     assert counter.opens() == opens_before
+
+
+def test_cancelled_sync_host_without_checkpoints_is_given_up_after_the_grace_period(
+    make_runner: MakeRunner, tmp_path: Path
+) -> None:
+    # A sync task that never reaches a checkpoint cannot stop. The driver waits `CANCEL_GRACE`
+    # seconds for its final result, then gives the call up, as after a deadline.
+    nr = make_nornir(1, runner=make_runner(**POOL))
+    marker_dir = tmp_path / "markers"
+    marker_dir.mkdir()
+
+    handle = nr.submit(tasks.subtasks_then_sleep, marker_dir=str(marker_dir), seconds=60.0)
+    _wait_for_markers(marker_dir, nr.inventory.hosts)
+    started = time.monotonic()
+    handle.cancel()
+    result = handle.result(timeout=30)
+
+    assert time.monotonic() - started < CANCEL_GRACE + 5
+    assert isinstance(result["host0000"][0].exception, TaskCancelledError)

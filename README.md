@@ -154,6 +154,23 @@ only when a package registers it through the `nornir.plugins.operations` or
 `OperationRegistry.register()` exists only in the driver's process: a host whose platform
 selects such a task fails with `OperationTaskNotOnWorkerError`.
 
+## Changes a task makes to the inventory
+
+A task runs on a worker, with a copy of the host. When the task changes `host.data`, the worker
+sends the new data back with the host's result, and the runner puts it in the driver's
+inventory, as `ThreadedRunner` and `AsyncioRunner` do. The host's sessions stay open. Changes
+to other parts of the host, such as `hostname`, `platform`, its groups or its defaults, stay on
+the worker and do not reach the driver. Data that cannot be serialized is not sent back; the
+worker logs a warning.
+
+## Cancellation
+
+A cancelled sync task stops at its next `task.checkpoint()`, and an async task at the call it
+awaits, as with `ThreadedRunner` and `AsyncioRunner`. When a sync task reaches no checkpoint
+within 5 seconds, the runner stops waiting for it: the host is recorded as cancelled, and the
+worker treats the call like a host past its deadline (its thread is counted as abandoned and the
+host's sessions are opened again at the next run).
+
 ## Security
 
 Each call to a worker carries the host's inventory data, including its credentials, and the

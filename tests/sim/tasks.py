@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import ray
+from nornir.core.exceptions import NornirSubTaskError
 from nornir.core.task import PartialResult, Result, Task
 
 from sim.connection import aget_session, get_session
@@ -340,3 +341,109 @@ async def asession_then_block(task: Task, block_hosts: Collection[str] = (), sec
         await asyncio.sleep(seconds)
         return Result(host=task.host, result="late", session_id=session.session_id)
     return Result(host=task.host, result="on time", session_id=session.session_id)
+
+
+# Subtasks that run at the same time, or under the same name.
+
+
+async def _aping(
+    task: Task, label: str, mine: asyncio.Event, theirs: asyncio.Event, steps: int = 2
+) -> AsyncIterator[PartialResult | Result]:
+    """Report `steps` partial results named after `label`, taking turns with another `_aping` subtask."""
+    for step in range(steps):
+        await mine.wait()
+        mine.clear()
+        yield PartialResult(task.host, result=f"{label} {step}")
+        theirs.set()
+    yield Result(host=task.host, result=label)
+
+
+async def aconcurrent_subtasks(task: Task) -> Result:
+    """Run the subtasks `left` and `right` at the same time; their partial results alternate."""
+    left, right = asyncio.Event(), asyncio.Event()
+    left.set()
+    results = await asyncio.gather(
+        task.arun(_aping, name="left", label="left", mine=left, theirs=right),
+        task.arun(_aping, name="right", label="right", mine=right, theirs=left),
+    )
+    return Result(host=task.host, result=[result.result for result in results])
+
+
+def first_of_repeated_subtasks_fails(task: Task) -> Result:
+    """Run the subtask `step` twice: the first run fails, the second succeeds; then raise the first failure."""
+    first: NornirSubTaskError | None = None
+    try:
+        task.run(fail, name="step")
+    except NornirSubTaskError as error:
+        first = error
+    task.run(return_value, name="step", value="ok")
+    if first is not None:
+        raise first
+    return Result(host=task.host, result="not reached")
+
+
+async def afirst_of_repeated_subtasks_fails(task: Task) -> Result:
+    """Async `first_of_repeated_subtasks_fails`."""
+    first: NornirSubTaskError | None = None
+    try:
+        await task.arun(afail, name="step")
+    except NornirSubTaskError as error:
+        first = error
+    await task.arun(areturn_value, name="step", value="ok")
+    if first is not None:
+        raise first
+    return Result(host=task.host, result="not reached")
+
+
+# Tasks that change the host's inventory data.
+
+
+def count_runs_in_data(task: Task, key: str = "runs") -> Result:
+    """Add one to `host.data[key]` through the host's `sim` session, and return the session ID."""
+    session = get_session(task)
+    task.host.data[key] = task.host.data.get(key, 0) + 1
+    return Result(host=task.host, result=task.host.data[key], session_id=session.session_id)
+
+
+async def acount_runs_in_data(task: Task, key: str = "runs") -> Result:
+    """Async `count_runs_in_data`, with the `sim_async` session."""
+    session = await aget_session(task)
+    task.host.data[key] = task.host.data.get(key, 0) + 1
+    return Result(host=task.host, result=task.host.data[key], session_id=session.session_id)
+
+
+def subtasks_then_sleep(task: Task, marker_dir: str, count: int = 2, seconds: float = 30.0) -> Result:
+    """`subtasks_then_wait` without checkpoints: after the marker, sleep `seconds` in one call."""
+    get_session(task)
+    for index in range(count):
+        task.run(return_value, name=f"sub-{index}", value=index)
+    _mark(marker_dir, task.host.name)
+    time.sleep(seconds)
+    return Result(host=task.host, result="not cancelled")
+
+
+# Results that cannot be read on the worker.
+
+
+class UnreadableResult(Result):
+    """A `Result` whose `diff` raises when read, so the worker cannot send it to the driver."""
+
+    @property
+    def diff(self) -> str:
+        msg = "cannot read diff"
+        raise RuntimeError(msg)
+
+    @diff.setter
+    def diff(self, value: str) -> None:
+        pass
+
+
+def return_unreadable(task: Task) -> Result:
+    """Return an `UnreadableResult`."""
+    return UnreadableResult(host=task.host, result="unreadable")
+
+
+async def areturn_unreadable(task: Task) -> Result:
+    """Async `return_unreadable`."""
+    await asyncio.sleep(0)
+    return UnreadableResult(host=task.host, result="unreadable")

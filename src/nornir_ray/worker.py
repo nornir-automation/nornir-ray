@@ -17,16 +17,26 @@ checkpoint, an async task at the call it awaits; the call still ends with its `W
 (research R6). `abandon` gives up a sync call whose host passed its deadline on the driver:
 its stream ends without a `WireFinal`, its host's slot is dropped so the next call opens new
 sessions, and its thread is counted in `abandoned_running` until it returns (research R7).
+
+A task that changes `host.data` changes the worker's copy of the host. The call's `WireFinal`
+then carries the new data, the driver applies it to its own host, and the next call says so in
+`TaskCall.replaces`: the worker keeps its host and the host's sessions.
+
+Every call that is not abandoned ends with a `WireFinal`. When the worker cannot build it from
+the task's results, it sends the error that prevented it as the host's failure; when even that
+fails, the stream ends without a `WireFinal` and the driver fails the host.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import itertools
 import logging
 import threading
 import traceback
 from collections.abc import AsyncIterator, Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
@@ -45,12 +55,14 @@ from ray.actor import ActorClass
 from nornir_ray.errors import OperationTaskNotOnWorkerError
 from nornir_ray.results import RunLocation
 from nornir_ray.wire import (
+    SUBTASK_ID_ATTRIBUTE,
     TaskCall,
     WireEvent,
     WireFinal,
     WirePartial,
     WireSubtaskCompleted,
     WireSubtaskStarted,
+    subtask_id,
     task_qualname,
     wire_results,
 )
@@ -81,11 +93,16 @@ class WorkerStatus:
 
 @dataclass
 class HostSlot:
-    """A host kept by the worker, with its open sessions (data-model.md `HostSlot`)."""
+    """A host kept by the worker, with its open sessions (data-model.md `HostSlot`).
+
+    After a task changed `host.data`, `fingerprint` is `None` and `replaced` holds the
+    fingerprint of that call: the next call keeps the host when its `replaces` matches.
+    """
 
     host: Host
-    fingerprint: str
+    fingerprint: str | None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    replaced: str | None = None
 
 
 @dataclass
@@ -187,6 +204,7 @@ class _EventForwarder:
 
     def __init__(self, emit: Emit) -> None:
         self._emit = emit
+        self._numbers = itertools.count(1)
 
     def task_started(self, task: Task) -> None:
         pass
@@ -201,22 +219,61 @@ class _EventForwarder:
         pass
 
     def subtask_instance_started(self, task: Task, host: Host) -> None:
-        self._emit(WireSubtaskStarted(task.name, task.severity_level, _sendable_params(task.params)))
+        number = next(self._numbers)
+        setattr(task, SUBTASK_ID_ATTRIBUTE, number)
+        parent = subtask_id(task.parent_task) if task.parent_task is not None else None
+        params = _sendable_params(task.params)
+        self._emit(WireSubtaskStarted(task.name, task.severity_level, params, number, parent))
 
     def subtask_instance_completed(self, task: Task, host: Host, result: MultiResult) -> None:
-        self._emit(WireSubtaskCompleted(task.name, wire_results(result, host.name)))
+        number = subtask_id(task)
+        if number is None:  # started before this forwarder saw it; cannot be matched on the driver
+            return
+        self._emit(WireSubtaskCompleted(task.name, wire_results(result, host.name), number))
 
     def task_instance_progress(self, task: Task, host: Host, partial: PartialResult) -> None:
-        self._emit(WirePartial(partial.result, partial.progress, partial.name))
+        self._emit(WirePartial(partial.result, partial.progress, partial.name, subtask_id(task)))
 
 
 def _sendable_params(params: dict[str, Any]) -> dict[str, Any]:
-    """Return `params`, or an empty dict when they cannot be serialized (research R12)."""
+    """Return a copy of `params` taken now, or an empty dict when they cannot be serialized (research R12).
+
+    A copy, because Ray serializes the event later, when objects in `params` (an
+    `asyncio.Event` with waiters, for example) may no longer be serializable.
+    """
     try:
-        cloudpickle.dumps(params)
+        return cloudpickle.loads(cloudpickle.dumps(params))
     except Exception:  # any failure means the parameters cannot travel
         return {}
-    return params
+
+
+def _data_digest(host: Host) -> str | None:
+    """Return a digest of `host.data`, or `None` when it cannot be serialized."""
+    try:
+        return hashlib.blake2b(cloudpickle.dumps(host.data)).hexdigest()
+    except Exception:  # data that cannot travel is never sent back
+        return None
+
+
+def _changed_data(host: Host, before: str | None) -> dict[str, Any] | None:
+    """Return a copy of `host.data` when it changed since its digest was `before`, otherwise `None`."""
+    if before is None:
+        return None
+    try:
+        payload = cloudpickle.dumps(host.data)
+    except Exception:  # the task put data in the host that cannot travel
+        logger.warning("Host %r: the task changed host.data, but it cannot be sent to the driver", host.name)
+        return None
+    if hashlib.blake2b(payload).hexdigest() == before:
+        return None
+    return cloudpickle.loads(payload)
+
+
+def _log_failure(future: Future[None]) -> None:
+    """Log an error that escaped a call's thread; the call's stream already ended."""
+    error = future.exception()
+    if error is not None:
+        logger.error("A call's thread failed", exc_info=error)
 
 
 def _local_nornir(host: Host, call: TaskCall, processors: Processors) -> Nornir:
@@ -359,6 +416,9 @@ class TaskWorker:
                         else self._run_sync(call, active, slot, fn, location)
                     )
                     async for event in events:
+                        if isinstance(event, WireFinal) and event.data is not None:
+                            # The driver applies the data; its next call says so in `replaces`.
+                            slot.fingerprint, slot.replaced = None, call.fingerprint
                         yield event
         finally:
             self._calls.pop(call.call_id, None)
@@ -416,9 +476,13 @@ class TaskWorker:
         """
         if slot.fingerprint == call.fingerprint:
             return
+        if slot.fingerprint is None and call.replaces is not None and call.replaces == slot.replaced:
+            # The last call changed `host.data` here and the driver applied the same change.
+            slot.fingerprint, slot.replaced = call.fingerprint, None
+            return
         old = slot.host
         slot.host = call.host
-        slot.fingerprint = call.fingerprint
+        slot.fingerprint, slot.replaced = call.fingerprint, None
         logger.info("Host %r: inventory data changed, closing its old sessions", old.name)
         await self._close_sessions(old)
 
@@ -439,6 +503,26 @@ class TaskWorker:
             await host.aclose_connections()
         except Exception:  # one host's failure must not keep the others open
             logger.exception("Host %r: closing its sessions failed", host.name)
+
+    @staticmethod
+    def _final(
+        call: TaskCall, results: MultiResult, host: Host, before: str | None, location: RunLocation
+    ) -> WireFinal | None:
+        """Return the call's `WireFinal`; when it cannot be built from `results`, one holding the error.
+
+        Returns `None` when neither can be built: the caller then ends the stream without a
+        `WireFinal`, and the driver fails the host.
+        """
+        try:
+            return WireFinal(wire_results(results, host.name), location, _changed_data(host, before))
+        except Exception as error:  # the results cannot be sent; the host fails with the reason
+            logger.exception("Host %r: the results of the call cannot be sent to the driver", host.name)
+            failed = _failed_results(call, error, traceback.format_exc())
+        try:
+            return WireFinal(wire_results(failed, host.name), location)
+        except Exception:  # nothing left to send; the driver reports the missing final result
+            logger.exception("Host %r: the failure of the call cannot be sent to the driver", host.name)
+            return None
 
     def _location(self, call: TaskCall) -> RunLocation:
         return RunLocation(node_id=self._node_id, node_name=self._node_name, site=call.site, worker_id=self._worker_id)
@@ -481,18 +565,31 @@ class TaskWorker:
         host = slot.host
         active.attach(run, slot, events)
 
-        def work() -> None:
-            active.start()
-            try:
-                results = run.start_host(task.copy(), host)
-            except BaseException as error:
-                results = _failed_results(call, error, traceback.format_exc())
-            if active.finish():
-                self._abandoned_call_returned(host, loop)
-                return
-            emit(WireFinal(wire_results(results, host.name), location))
+        def end() -> None:
+            loop.call_soon_threadsafe(events.put_nowait, None)
 
-        self._executor.submit(work)
+        def work() -> None:
+            try:
+                active.start()
+                before = _data_digest(host)
+                try:
+                    results = run.start_host(task.copy(), host)
+                except BaseException as error:
+                    results = _failed_results(call, error, traceback.format_exc())
+                if active.finish():
+                    self._abandoned_call_returned(host, loop)
+                    return
+                final = self._final(call, results, host, before, location)
+            except BaseException:
+                logger.exception("Host %r: the call failed on the worker", host.name)
+                end()
+                raise
+            if final is None:
+                end()
+            else:
+                emit(final)
+
+        self._executor.submit(work).add_done_callback(_log_failure)
         async for event in self._stream(events):
             yield event
 
@@ -508,15 +605,27 @@ class TaskWorker:
         active.attach(run, slot, events)
 
         async def work() -> None:
-            active.start()
             try:
-                results = await run.astart_host(task.copy(), host)
-            except asyncio.CancelledError:
-                raise
+                active.start()
+                before = _data_digest(host)
+                try:
+                    results = await run.astart_host(task.copy(), host)
+                except asyncio.CancelledError:
+                    raise
+                except BaseException as error:
+                    results = _failed_results(call, error, traceback.format_exc())
+                active.finish()
+                final = self._final(call, results, host, before, location)
             except BaseException as error:
-                results = _failed_results(call, error, traceback.format_exc())
-            active.finish()
-            emit(WireFinal(wire_results(results, host.name), location))
+                # Cancelled or failed outside the task: end the stream, so `run` returns.
+                if not isinstance(error, asyncio.CancelledError):
+                    logger.exception("Host %r: the call failed on the worker", host.name)
+                events.put_nowait(None)
+                raise
+            if final is None:
+                events.put_nowait(None)
+            else:
+                emit(final)
 
         job = asyncio.ensure_future(work())
         with active.lock:

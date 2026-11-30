@@ -116,8 +116,8 @@ def test_wire_events_round_trip() -> None:
     location = RunLocation(node_id="n1", node_name="node-1", site=None, worker_id="n1/0")
     events = [
         WirePartial(result={"step": 1}, progress=0.5),
-        WireSubtaskStarted(name="sub", severity_level=logging.DEBUG, params={"x": 1}),
-        WireSubtaskCompleted(name="sub", results=[result]),
+        WireSubtaskStarted(name="sub", severity_level=logging.DEBUG, params={"x": 1}, subtask=1),
+        WireSubtaskCompleted(name="sub", results=[result], subtask=1),
         WireFinal(results=[result], location=location),
     ]
     for event in events:

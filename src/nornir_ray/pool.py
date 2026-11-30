@@ -12,6 +12,7 @@ in this process uses it: such a worker is retired at a later run (FR-019, resear
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import threading
 from collections import Counter
@@ -23,6 +24,7 @@ import ray
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 
 from nornir_ray.assignment import assign
+from nornir_ray.wire import TaskCall
 from nornir_ray.worker import TaskWorker, WorkerStatus
 
 logger = logging.getLogger(__name__)
@@ -35,6 +37,32 @@ STATUS_TIMEOUT = 5.0
 def worker_id(node_id: str, slot: int) -> str:
     """Return the identity of the worker in slot `slot` of node `node_id` (data-model.md `WorkerId`)."""
     return f"{node_id}/{slot}"
+
+
+class HostDataChanges:
+    """The hosts whose last task changed `host.data` on a worker, with their fingerprints before and after.
+
+    The relay records a host when it applied the task's change to the driver's host. The host's
+    next call then carries the old fingerprint in `TaskCall.replaces`, so the worker keeps its
+    host, which already holds the change, and the host's sessions.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._changes: dict[str, tuple[str, str]] = {}
+
+    def record(self, host_name: str, before: str, after: str) -> None:
+        """Record that the call with fingerprint `before` changed the host, whose fingerprint is now `after`."""
+        with self._lock:
+            self._changes[host_name] = (before, after)
+
+    def replacing(self, call: TaskCall) -> TaskCall:
+        """Return `call` with `replaces` set when the host's recorded change is the last change to its data."""
+        with self._lock:
+            change = self._changes.pop(call.host.name, None)
+        if change is None or change[1] != call.fingerprint:
+            return call
+        return dataclasses.replace(call, replaces=change[0])
 
 
 @dataclass(frozen=True)
@@ -72,6 +100,8 @@ class WorkerPool:
         # ends must not wait while another run fills the pool.
         self._leases: Counter[str] = Counter()
         self._leases_lock = threading.Lock()
+        #: The task changes to `host.data` that the driver applied, shared by the runs of this pool.
+        self.data_changes = HostDataChanges()
 
     @property
     def worker_ids(self) -> tuple[str, ...]:

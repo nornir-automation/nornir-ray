@@ -504,18 +504,24 @@ None. All 77 tasks in `tasks.md` are ticked.
 
 ## Review findings
 
+Update after the run: six of the seven medium findings were fixed afterwards, each with a test
+that failed first. The finding on `RAY_ENABLE_UV_RUN_RUNTIME_ENV` is still open: Ray reads the
+variable once, when `ray` is imported. The test suite now sets it before importing Ray; without
+it, every test Ray session copied the project's `.venv` into its session folder, which caused the
+`/tmp` disk quota failure of the first Phase 7 attempt.
+
 Review mode: command (/code-review)
 
 The `pr-review-toolkit` agents were not available, so the review ran through the installed `/code-review` skill, which has two reviewers: Standards and Spec. It covered `352ddfe29cf71d6b505a9ebe49bdbb891fb1465a...HEAD`. The one high finding (deadlines from the Nornir configuration ignored for a runner created in code) was downgraded to low, because FR-007 allows it and `README.md` documents it. No code was changed. All findings are deferred.
 
 | Severity | File | Line | Summary | Fixed or deferred |
 |----------|------|------|---------|-------------------|
-| medium | src/nornir_ray/relay.py | ~196-209 | Subtask events are matched to subtasks by a stack: when an async task runs subtasks at the same time (`asyncio.gather`), completions and partial results can go to the wrong subtask (FR-002). No test runs subtasks at the same time | deferred |
-| medium | src/nornir_ray/worker.py, src/nornir_ray/_nornir_adapter.py | `_slot`, `_refresh`, `_prepare_call` | A task that writes to `host.data` changes the worker's copy only. The driver never sees the change, and the worker keeps its changed copy because the fingerprint still matches. This differs from the threaded runner (FR-001) and is not documented | deferred |
-| medium | src/nornir_ray/relay.py | 272 | `_await_final`: after a sync host is cancelled, the relay waits for the worker's final result with no time limit and never sends `abandon`. The async relay is limited by `CANCEL_GRACE` | deferred |
-| medium | src/nornir_ray/worker.py | 466, 487 | If building or sending the `WireFinal` raises inside `work()`, the error stays in an unread future or job and is not logged. The stream then waits forever and keeps the host's admission place and slot lock | deferred |
-| medium | src/nornir_ray/relay.py | 218 | `stand_ins` is keyed by subtask name, so a task that runs the same subtask more than once can rebuild a `NornirSubTaskError` against the wrong stand-in. No test covers this | deferred |
-| medium | src/nornir_ray/runner.py | 151 | If `aexecute` is cancelled while `asyncio.to_thread(self._start_run)` runs, the thread still calls `pool.place()`. The lease is never released, so the pool can never retire those workers | deferred |
+| medium | src/nornir_ray/relay.py | ~196-209 | Subtask events are matched to subtasks by a stack: when an async task runs subtasks at the same time (`asyncio.gather`), completions and partial results can go to the wrong subtask (FR-002). No test runs subtasks at the same time | fixed: subtask events carry the worker's subtask number |
+| medium | src/nornir_ray/worker.py, src/nornir_ray/_nornir_adapter.py | `_slot`, `_refresh`, `_prepare_call` | A task that writes to `host.data` changes the worker's copy only. The driver never sees the change, and the worker keeps its changed copy because the fingerprint still matches. This differs from the threaded runner (FR-001) and is not documented | fixed: `WireFinal.data` and `TaskCall.replaces` |
+| medium | src/nornir_ray/relay.py | 272 | `_await_final`: after a sync host is cancelled, the relay waits for the worker's final result with no time limit and never sends `abandon`. The async relay is limited by `CANCEL_GRACE` | fixed: `CANCEL_GRACE`, then `abandon` |
+| medium | src/nornir_ray/worker.py | 466, 487 | If building or sending the `WireFinal` raises inside `work()`, the error stays in an unread future or job and is not logged. The stream then waits forever and keeps the host's admission place and slot lock | fixed: `WireFinal` with the error, or the stream ends |
+| medium | src/nornir_ray/relay.py | 218 | `stand_ins` is keyed by subtask name, so a task that runs the same subtask more than once can rebuild a `NornirSubTaskError` against the wrong stand-in. No test covers this | fixed: stand-ins by subtask number |
+| medium | src/nornir_ray/runner.py | 151 | If `aexecute` is cancelled while `asyncio.to_thread(self._start_run)` runs, the thread still calls `pool.place()`. The lease is never released, so the pool can never retire those workers | fixed: `_StartHandoff` |
 | medium | src/nornir_ray/cluster.py | — | `RAY_ENABLE_UV_RUN_RUNTIME_ENV` set by the runner has no effect (already recorded in the Phase 9 chunk). Under `uv run` the user must set it, which goes against SC-002. Needs a decision before release | deferred |
 | low | src/nornir_ray/runner.py | 92 | Deadlines from the Nornir configuration do not apply to a runner created in code. Allowed by FR-007 and documented in the README. `RunnerSettings.per_host_timeout` and `RunnerSettings.timeout` are merged but never read | deferred |
 | low | src/nornir_ray/relay.py | 176 | When a sync run is stopped on the driver (`RunInterruptedError`), the relay sends no `cancel`, so the task keeps running on the worker | deferred |

@@ -9,8 +9,13 @@ on a worker cross the process boundary in a portable form (research R11):
 3. otherwise as `RemoteTaskError(type_name, message, host)`.
 
 `NornirSubTaskError` holds the worker's subtask and its results, which cannot travel. It
-travels as a `SubtaskErrorPayload` (the subtask's name and results) and is rebuilt on the
-driver around a `SubtaskName`; the relay then puts the driver's stand-in subtask in its place.
+travels as a `SubtaskErrorPayload` (the subtask's name, number and results) and is rebuilt on
+the driver around a `SubtaskName`; the relay then puts the driver's stand-in subtask in its place.
+
+Subtask numbers: the worker numbers each subtask of a call when it starts, and stores the
+number on the subtask in the attribute `SUBTASK_ID_ATTRIBUTE`. Subtask events carry the number,
+so the driver matches them to the right stand-in also when subtasks run at the same time or
+share a name.
 """
 
 from __future__ import annotations
@@ -53,13 +58,27 @@ def task_qualname(task: Callable[..., Any]) -> str:
     return f"{module}.{qualname}"
 
 
+#: The attribute in which the worker stores a subtask's number on the worker-side subtask.
+SUBTASK_ID_ATTRIBUTE = "_nornir_ray_subtask_id"
+
+
+def subtask_id(task: Any) -> int | None:
+    """Return the number the worker gave the subtask `task`, or `None` for the top task."""
+    return getattr(task, SUBTASK_ID_ATTRIBUTE, None)
+
+
 def _new_call_id() -> str:
     return uuid.uuid4().hex
 
 
 @dataclass(frozen=True, kw_only=True)
 class TaskCall:
-    """One host's call, sent from the driver to the worker that serves the host."""
+    """One host's call, sent from the driver to the worker that serves the host.
+
+    `replaces` is set when the host's last call changed `host.data` on the worker and the
+    driver applied the same change: it is the fingerprint of that last call, and tells the
+    worker that its kept host already matches `fingerprint`.
+    """
 
     host: Host
     fingerprint: str
@@ -73,6 +92,7 @@ class TaskCall:
     global_dry_run: bool
     config: Config
     call_id: str = field(default_factory=_new_call_id)
+    replaces: str | None = None
 
 
 # Portable exceptions
@@ -96,17 +116,19 @@ class ExceptionPayload:
 
 @dataclass(frozen=True)
 class SubtaskErrorPayload:
-    """A `NornirSubTaskError`: the name of the subtask that failed, and its results."""
+    """A `NornirSubTaskError`: the name and number of the subtask that failed, and its results."""
 
     task_name: str
     results: list[WireEntry]
+    subtask_id: int | None = None
 
 
 class SubtaskName:
     """Stands for the failed subtask in a rebuilt `NornirSubTaskError` until the relay replaces it."""
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, subtask_id: int | None = None) -> None:
         self.name = name
+        self.subtask_id = subtask_id
 
     def __repr__(self) -> str:
         return self.name
@@ -172,7 +194,7 @@ def to_portable(error: BaseException | None, host: str) -> PortableException | N
     if error is None:
         return None
     if isinstance(error, NornirSubTaskError):
-        return SubtaskErrorPayload(str(error.task), wire_results(error.result, host))
+        return SubtaskErrorPayload(str(error.task), wire_results(error.result, host), subtask_id(error.task))
     if _survives_pickling(error):
         return error
     payload = _payload(error, host)
@@ -188,7 +210,7 @@ def from_portable(portable: PortableException | None, host: Host | None = None) 
     """
     if isinstance(portable, SubtaskErrorPayload):
         results = rebuild_results(portable.results, host, portable.task_name)
-        return NornirSubTaskError(task=SubtaskName(portable.task_name), result=results)
+        return NornirSubTaskError(task=SubtaskName(portable.task_name, portable.subtask_id), result=results)
     if not isinstance(portable, ExceptionPayload):
         return portable
     try:
@@ -294,21 +316,28 @@ def rebuild_results(entries: list[WireEntry], host: Host | None, name: str) -> M
 class WirePartial:
     """A partial result reported by the task or a subtask; the driver yields it as a `PartialResult`.
 
-    `name` is the name of the task or subtask that reported it.
+    `name` is the name of the task or subtask that reported it; `subtask` is the number of the
+    subtask that reported it, or `None` when the top task reported it.
     """
 
     result: Any
     progress: Any
     name: str | None = None
+    subtask: int | None = None
 
 
 @dataclass(frozen=True)
 class WireSubtaskStarted:
-    """A subtask started on the worker; the driver calls `subtask_instance_started`."""
+    """A subtask started on the worker; the driver calls `subtask_instance_started`.
+
+    `parent` is the number of the subtask that runs it, or `None` when the top task runs it.
+    """
 
     name: str
     severity_level: int
     params: dict[str, Any]
+    subtask: int
+    parent: int | None = None
 
 
 @dataclass(frozen=True)
@@ -317,14 +346,20 @@ class WireSubtaskCompleted:
 
     name: str
     results: list[WireEntry]
+    subtask: int
 
 
 @dataclass(frozen=True)
 class WireFinal:
-    """The last event of a call: the top result followed by the subtask results, and where it ran."""
+    """The last event of a call: the top result followed by the subtask results, and where it ran.
+
+    `data` is the host's `data` after the task, when the task changed it; the driver applies it
+    to its own host, as `ThreadedRunner` leaves the task's change in the inventory.
+    """
 
     results: list[WireEntry]
     location: RunLocation
+    data: dict[str, Any] | None = None
 
 
 #: Any event a worker streams back for one call.

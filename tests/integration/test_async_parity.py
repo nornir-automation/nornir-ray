@@ -38,6 +38,7 @@ CASES: list[tuple[str, Callable[..., Any], dict[str, Any]]] = [
     ("failing-subtask", tasks.afailing_subtask, {}),
     ("nested-subtasks", tasks.anested_subtasks, {}),
     ("checkpoints", tasks.acheckpoint_loop, {"iterations": 3}),
+    ("concurrent-subtasks", tasks.aconcurrent_subtasks, {}),
 ]
 IDS = [case[0] for case in CASES]
 PARAMS = [(task, params) for _, task, params in CASES]

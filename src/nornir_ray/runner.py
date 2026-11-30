@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from nornir.core.inventory import Host
@@ -144,11 +144,18 @@ class RayRunner:
         """Run the hosts on the Ray workers through Nornir's `AsyncioRunner` until each is recorded.
 
         The first-run setup (connecting, starting workers) blocks, so it runs in a thread and
-        the caller's event loop keeps running.
+        the caller's event loop keeps running. When the run is cancelled during that setup, the
+        thread still places the hosts; the placement is released when the thread returns, so
+        the pool can retire those workers later.
         """
         if not hosts:
             return
-        dispatcher = await asyncio.to_thread(self._start_run, task, hosts)
+        handoff = _StartHandoff()
+        try:
+            dispatcher = await asyncio.to_thread(handoff.start, self._start_run, task, hosts)
+        except asyncio.CancelledError:
+            handoff.give_up()
+            raise
         remote = RemoteTask(task, dispatcher)
         try:
             run.add_cancel_callback(dispatcher.cancel)
@@ -190,7 +197,7 @@ class RayRunner:
             if not pool.worker_ids:
                 raise NoWorkerNodeError(settings.role, settings.address)
             placement = pool.place(host.name for host in hosts)
-        return RunDispatcher(placement, settings.site_key, pool.mark_dead, pool.release)
+        return RunDispatcher(placement, settings.site_key, pool.mark_dead, pool.release, data_changes=pool.data_changes)
 
     @staticmethod
     def _configured_options(task: Task) -> dict[str, Any]:
@@ -221,3 +228,35 @@ class RayRunner:
         finally:
             if connected:
                 cluster.release()
+
+
+class _StartHandoff:
+    """Hands the dispatcher from the setup thread of an async run to the run, or releases it.
+
+    The run calls `give_up` when it is cancelled during the setup. Whichever of `start` and
+    `give_up` comes second releases the placement, so it is released exactly once, also when
+    the event loop is already closed when the setup ends.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._dispatcher: RunDispatcher | None = None
+        self._given_up = False
+
+    def start(
+        self, start_run: Callable[[Task, list[Host]], RunDispatcher], task: Task, hosts: list[Host]
+    ) -> RunDispatcher:
+        dispatcher = start_run(task, hosts)
+        with self._lock:
+            self._dispatcher = dispatcher
+            given_up = self._given_up
+        if given_up:
+            dispatcher.finish()
+        return dispatcher
+
+    def give_up(self) -> None:
+        with self._lock:
+            self._given_up = True
+            dispatcher = self._dispatcher
+        if dispatcher is not None:
+            dispatcher.finish()
