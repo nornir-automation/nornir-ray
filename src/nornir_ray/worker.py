@@ -364,6 +364,9 @@ class TaskWorker:
         )
         self._admission = asyncio.Semaphore(hosts_per_worker)
         self._hosts: dict[str, HostSlot] = {}
+        # `run` changes `_hosts` from the main event loop, `abandon` and `close` from the
+        # `control` loop, which runs in another thread.
+        self._hosts_lock = threading.Lock()
         self._calls: dict[str, ActiveCall] = {}
         self._abandoned_running = 0
         self._abandoned_lock = threading.Lock()
@@ -449,8 +452,9 @@ class TaskWorker:
         with self._abandoned_lock:
             self._abandoned_running += 1
         slot = active.slot
-        if slot is not None and self._hosts.get(active.host) is slot:
-            del self._hosts[active.host]
+        with self._hosts_lock:
+            if slot is not None and self._hosts.get(active.host) is slot:
+                del self._hosts[active.host]
         logger.info("Host %r: call %s abandoned after its deadline; its slot is dropped", active.host, call_id)
 
     def _abandoned_call_returned(self, host: Host, loop: asyncio.AbstractEventLoop) -> None:
@@ -461,11 +465,12 @@ class TaskWorker:
 
     def _slot(self, call: TaskCall) -> HostSlot:
         """Return the host's slot, created from the call's host the first time."""
-        slot = self._hosts.get(call.host.name)
-        if slot is None:
-            slot = HostSlot(host=call.host, fingerprint=call.fingerprint)
-            self._hosts[call.host.name] = slot
-        return slot
+        with self._hosts_lock:
+            slot = self._hosts.get(call.host.name)
+            if slot is None:
+                slot = HostSlot(host=call.host, fingerprint=call.fingerprint)
+                self._hosts[call.host.name] = slot
+            return slot
 
     async def _refresh(self, slot: HostSlot, call: TaskCall) -> None:
         """Keep the slot's host, and its open sessions, when the call's inventory data is unchanged.
@@ -640,7 +645,8 @@ class TaskWorker:
     @ray.method(concurrency_group=CONTROL)
     async def close(self) -> None:
         """Close the sessions of every kept host and forget the hosts."""
-        slots = list(self._hosts.values())
-        self._hosts.clear()
+        with self._hosts_lock:
+            slots = list(self._hosts.values())
+            self._hosts.clear()
         for slot in slots:
             await self._close_sessions(slot.host)

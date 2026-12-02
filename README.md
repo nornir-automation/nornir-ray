@@ -63,7 +63,7 @@ started yourself keeps running.
 
 | Option | Default | Meaning |
 |--------|---------|---------|
-| `address` | none | Address of the Ray cluster, `host:port`. Without it, role `both` uses the Ray already started in the process, or starts a local Ray |
+| `address` | none | Address of the Ray cluster, `host:port`, for roles `server` and `worker`. Without it, role `both` uses the Ray already started in the process, or starts a local Ray |
 | `role` | `both` without an address, `worker` with one | Where workers run; see "Roles" |
 | `workers_per_node` | `4` | Worker processes started on each node |
 | `hosts_per_worker` | `16` | Hosts that one worker runs at the same time |
@@ -82,7 +82,8 @@ The runner reads each option from the first of these sources that sets it:
 4. the default.
 
 An unknown option name or an invalid value raises `RunnerSettingsError`, which names the
-option, the value and its source.
+option, the value and its source. When `InitNornir` builds the runner from `runner.options`,
+the source of those options is the configuration.
 
 ### Deadlines
 
@@ -99,7 +100,7 @@ deadline fails with Nornir's `TaskTimeoutError`, and the other hosts continue.
 
 | Role | Workers run on | Address |
 |------|----------------|---------|
-| `both` | This machine, with a local Ray. Without an address, the runner starts a new local Ray when the process has none, even when the machine has joined a cluster | Optional |
+| `both` | This machine, with a local Ray. The runner starts a new local Ray when the process has none, even when the machine has joined a cluster | Must not be set |
 | `server` | Every node of the cluster except the driver's node | Required |
 | `worker` | Every node of the cluster, the driver's node included | Required |
 
@@ -115,6 +116,10 @@ In roles `server` and `worker`:
   Ray.
 - When no address is set in code, in the configuration or in `RAY_ADDRESS`, the run fails with
   `RunnerSettingsError` before any host starts.
+
+In role `both`, an address set in code, in the configuration or in `RAY_ADDRESS` makes the run
+fail with `RunnerSettingsError` before any host starts, because the runner would not use it.
+Remove the address, or use role `worker` or `server` to run on the cluster at that address.
 
 ## Host inventory
 

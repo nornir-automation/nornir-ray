@@ -25,7 +25,7 @@ from nornir.core.task import AggregatedResult, Task
 from nornir.plugins.runners import AsyncioRunner, ThreadedRunner
 
 from nornir_ray import cluster
-from nornir_ray._nornir_adapter import RemoteTask, check_sendable
+from nornir_ray._nornir_adapter import RemoteTask, built_from_configuration, check_sendable
 from nornir_ray.errors import NoWorkerNodeError
 from nornir_ray.pool import WorkerPool
 from nornir_ray.relay import RunDispatcher
@@ -88,7 +88,10 @@ class RayRunner:
             "site_key": site_key,
             **unknown,
         }
-        self._options = validate_options(given, "code")
+        # Built by `InitNornir`, the runner receives `runner.options`: they belong to the
+        # configuration layer, and errors name `config` (research R10).
+        self._from_configuration = built_from_configuration()
+        self._options = validate_options(given, "config" if self._from_configuration else "code")
         self.run_options = RunOptions(self._options.get("per_host_timeout"), self._options.get("timeout"))
         self._lock = threading.Lock()
         self._settings: RunnerSettings | None = None
@@ -98,7 +101,7 @@ class RayRunner:
 
     @property
     def options(self) -> dict[str, Any]:
-        """The options given in code, without those left unset."""
+        """The options the runner was created with, without those left unset."""
         return dict(self._options)
 
     @property
@@ -181,7 +184,10 @@ class RayRunner:
                 raise RuntimeError(msg)
             settings = self._settings
             if settings is None:
-                settings = merge_settings(self._options, self._configured_options(task))
+                if self._from_configuration:
+                    settings = merge_settings({}, self._options)
+                else:
+                    settings = merge_settings(self._options, self._configured_options(task))
                 check_role_address(settings)
                 self._settings = settings
             if not self._connected:

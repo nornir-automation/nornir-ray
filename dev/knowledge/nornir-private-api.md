@@ -36,6 +36,16 @@ the driver's host.
 `host_fingerprint(host)` uses only `detach_host` and `ray.cloudpickle`, no further
 private code.
 
+### `built_from_configuration()`
+
+Not a private name, but it depends on how Nornir calls the runner. `InitNornir` builds the
+runner in `nornir.init_nornir.load_runner` as `runner_plugin(**config.runner.options)`, and
+passes no sign that the options come from the configuration. `RayRunner.__init__` calls this
+function, which checks whether the caller of `__init__` is `load_runner` in module
+`nornir.init_nornir` (with the public `inspect` module). When it is, the options count as the
+configuration layer, so a `RunnerSettingsError` names `config` as their source. A public way
+for Nornir to tell a runner where its options come from would replace it.
+
 ### `RemoteTask`
 
 `RemoteTask` is the task that Nornir's `ThreadedRunner` runs on the driver in place of

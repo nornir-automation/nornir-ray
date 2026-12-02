@@ -250,6 +250,10 @@ breaks the sessions of every other host on the worker, against spec story 5, sce
 - The configuration layer is `task.nornir.config.runner.options` when
   `config.runner.plugin == "ray"`, read at the first run. When Nornir builds the runner from
   its configuration, both layers hold the same values.
+  Changed after the review: when `InitNornir` builds the runner (`nornir.init_nornir.load_runner`),
+  the options it receives count as the configuration layer only, so errors and
+  `RunnerSettings.sources` name `config`. Role `both` with an address is a `RunnerSettingsError`
+  at the first run.
 - Then `RAY_ADDRESS` (address only), then the defaults (R8).
 - `role` defaults to `both` when no address is resolved, and to `worker` when an address is
   resolved but no role is given. **Confirm**: the spec fixes the default only when there is

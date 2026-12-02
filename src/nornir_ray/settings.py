@@ -4,8 +4,9 @@ Runner settings come from four layers, in this order: options given in code, the
 configuration (`runner.options`), the `RAY_ADDRESS` environment variable (address only), and
 the defaults. `merge_settings` builds the result and records where each value came from.
 
-The check that roles `server` and `worker` have an address is `check_role_address`, called
-after the merge: a role given in code with the address only in the configuration is valid.
+The check that roles `server` and `worker` have an address, and that role `both` has none, is
+`check_role_address`, called after the merge: a role given in code with the address only in the
+configuration is valid.
 """
 
 from __future__ import annotations
@@ -182,7 +183,19 @@ def merge_settings(
 
 
 def check_role_address(settings: RunnerSettings) -> None:
-    """Raise `RunnerSettingsError` when role `server` or `worker` has no address."""
+    """Raise `RunnerSettingsError` when role `server` or `worker` has no address, or role `both` has one.
+
+    Role `both` runs workers on a local Ray, so an address would be ignored; the run fails
+    instead, naming where the address came from.
+    """
+    if settings.role == "both" and settings.address is not None:
+        raise RunnerSettingsError(
+            "address",
+            settings.address,
+            settings.sources["address"],
+            f"role 'both' (from {settings.sources['role']}) runs a local Ray and takes no address; "
+            f"remove the address, or use role 'worker' or 'server' to run on the cluster at that address",
+        )
     if settings.role in CLUSTER_ROLES and settings.address is None:
         raise RunnerSettingsError(
             "address",

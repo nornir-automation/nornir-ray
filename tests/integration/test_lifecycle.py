@@ -237,3 +237,46 @@ def test_local_ray_started_by_a_background_first_run_outlives_its_thread(run_scr
     )
     assert "second run passed" in output
     _assert_ray_gone(_gcs_address(output))
+
+
+def test_interrupt_during_a_sync_run_cancels_the_calls_on_the_workers(run_script: RunScript) -> None:
+    # After Ctrl-C on the driver, each worker stops the task at its next checkpoint and ends the
+    # call, instead of running it to its end (60 seconds here).
+    output = _check(
+        run_script(
+            _script(
+                """
+                import os
+                import signal
+                import threading
+                import time
+
+                def interrupt():
+                    deadline = time.monotonic() + 60
+                    while not runner.worker_ids:
+                        assert time.monotonic() < deadline, "the run never started its workers"
+                        time.sleep(0.1)
+                    time.sleep(2)
+                    os.kill(os.getpid(), signal.SIGINT)
+
+                runner = RayRunner(workers_per_node=1)
+                threading.Thread(target=interrupt, daemon=True).start()
+                try:
+                    run(runner, tasks.checkpoint_loop, iterations=600, interval=0.1)
+                except KeyboardInterrupt:
+                    print("interrupted", flush=True)
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline:
+                    active = sum(status.active_calls for status in runner._pool.statuses().values())
+                    if active == 0:
+                        break
+                    time.sleep(0.2)
+                print("active calls", active, flush=True)
+                runner.close()
+                """
+            ),
+            timeout=110,
+        )
+    )
+    assert "interrupted" in output
+    assert "active calls 0" in output

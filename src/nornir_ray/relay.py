@@ -275,7 +275,9 @@ def sync_relay(
     up to `CANCEL_GRACE` seconds for the worker's final result to add the completed subtask
     results to `task.results`, then raises the cancellation; past that time, sends `abandon`.
     When the host passes its deadline (`TaskTimeoutError`), sends `abandon` and raises at once:
-    Nornir already recorded the host (research R6, R7).
+    Nornir already recorded the host (research R6, R7). When the run is interrupted on the
+    driver (`RunInterruptedError`), sends `cancel` and raises at once, so the task stops at its
+    next checkpoint on the worker.
     """
     events = _CallEvents(task, call, data_changes or HostDataChanges())
     stream = worker.handle.run.remote(call)
@@ -299,6 +301,9 @@ def sync_relay(
     except TaskCancelledError:
         worker.cancel(call.call_id)
         _await_final(stream, events, worker, stopped)
+        raise
+    except RunInterruptedError:
+        worker.cancel(call.call_id)
         raise
     finally:
         calls.discard(call.call_id)

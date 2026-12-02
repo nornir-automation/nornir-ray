@@ -507,7 +507,9 @@ None. All 77 tasks in `tasks.md` are ticked.
 Update after the run: six of the seven medium findings were fixed afterwards, each with a test
 that failed first. The finding on `RAY_ENABLE_UV_RUN_RUNTIME_ENV` was fixed as decided in
 `dev/adr/0002-turn-off-ray-uv-runtime-env-at-import.md`: Ray reads the variable once, when `ray`
-is imported, so `nornir_ray/__init__.py` sets it before any module of the package imports Ray. The test suite now sets it before importing Ray; without
+is imported, so `nornir_ray/__init__.py` sets it before any module of the package imports Ray. Four
+low findings were fixed later, with a test that failed first except for the `_hosts` race; the
+finding on `tasks.md` needed no change. The test suite now sets it before importing Ray; without
 it, every test Ray session copied the project's `.venv` into its session folder, which caused the
 `/tmp` disk quota failure of the first Phase 7 attempt.
 
@@ -525,15 +527,15 @@ The `pr-review-toolkit` agents were not available, so the review ran through the
 | medium | src/nornir_ray/runner.py | 151 | If `aexecute` is cancelled while `asyncio.to_thread(self._start_run)` runs, the thread still calls `pool.place()`. The lease is never released, so the pool can never retire those workers | fixed: `_StartHandoff` |
 | medium | src/nornir_ray/cluster.py | — | `RAY_ENABLE_UV_RUN_RUNTIME_ENV` set by the runner has no effect (already recorded in the Phase 9 chunk). Under `uv run` the user must set it, which goes against SC-002. Needs a decision before release | fixed (ADR 0002) |
 | low | src/nornir_ray/runner.py | 92 | Deadlines from the Nornir configuration do not apply to a runner created in code. Allowed by FR-007 and documented in the README. `RunnerSettings.per_host_timeout` and `RunnerSettings.timeout` are merged but never read | deferred |
-| low | src/nornir_ray/relay.py | 176 | When a sync run is stopped on the driver (`RunInterruptedError`), the relay sends no `cancel`, so the task keeps running on the worker | deferred |
-| low | src/nornir_ray/worker.py | 300-302 | `TaskWorker._hosts` is changed from the `control` loop (`abandon`, `close`) and the main loop (`_slot`) without a shared lock. `close` at the same time as `abandon` can raise `KeyError` | deferred |
-| low | src/nornir_ray/cluster.py | — | With `role="both"` and an address set, the runner uses a local Ray and ignores the address without a warning. The spec does not cover this combination | deferred |
-| low | src/nornir_ray/runner.py | `__init__` | When `InitNornir` builds the runner, options from `runner.options` are checked with source `code`, so a `RunnerSettingsError` names the wrong source (story 4 scenario 5) | deferred |
+| low | src/nornir_ray/relay.py | 176 | When a sync run is stopped on the driver (`RunInterruptedError`), the relay sends no `cancel`, so the task keeps running on the worker | fixed: the relay sends `cancel`, test in `test_lifecycle.py` |
+| low | src/nornir_ray/worker.py | 300-302 | `TaskWorker._hosts` is changed from the `control` loop (`abandon`, `close`) and the main loop (`_slot`) without a shared lock. `close` at the same time as `abandon` can raise `KeyError` | fixed: `_hosts` is protected by a lock; no test reproduces the race |
+| low | src/nornir_ray/cluster.py | — | With `role="both"` and an address set, the runner uses a local Ray and ignores the address without a warning. The spec does not cover this combination | fixed: `RunnerSettingsError` at the first run |
+| low | src/nornir_ray/runner.py | `__init__` | When `InitNornir` builds the runner, options from `runner.options` are checked with source `code`, so a `RunnerSettingsError` names the wrong source (story 4 scenario 5) | fixed: options from `load_runner` have source `config` |
 | low | src/nornir_ray/pool.py, src/nornir_ray/relay.py | 99, 154 | The worker ID is parsed with `identity.rsplit("/", 1)[0]` in two places besides `pool.worker_id` (duplicated code) | deferred |
 | low | src/nornir_ray/settings.py, src/nornir_ray/runner.py | — | Adding a runner option needs edits in four places: `OPTION_NAMES`, `_CHECKS`, `_DEFAULTS` and the `RayRunner.__init__` signature with its `given` dict | deferred |
 | low | src/nornir_ray/pool.py, src/nornir_ray/cluster.py, src/nornir_ray/relay.py | 58, 299 | Unused code: `Placement.worker_for`, `cluster.owns_ray`. The default callbacks `_ignore_death` and `_ignore_release` are unused in production | deferred |
 | low | src/nornir_ray/worker.py, src/nornir_ray/pool.py | — | `(call, active, slot, fn, location)` is passed together to `_run_sync` and `_run_async`. Worker handles travel as `dict[str, Any]` although `WorkerRef` exists | deferred |
-| low | specs/001-runner-core/tasks.md | — | `tasks.md` still names `tests/test_package.py`, which moved to `tests/unit/test_package.py` | deferred |
+| low | specs/001-runner-core/tasks.md | — | `tasks.md` still names `tests/test_package.py`, which moved to `tests/unit/test_package.py` | no change needed: T004 names the old path as the file to move |
 
 ## Autonomous decisions to revisit
 

@@ -328,3 +328,53 @@ def test_known_keys_log_nothing(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.WARNING, logger="nornir_ray"):
         HostSettings.from_host(host)
     assert not caplog.records
+
+
+@pytest.mark.parametrize(
+    ("layers", "source"),
+    [
+        (({"role": "both", "address": "10.0.0.1:6379"}, {}, NO_ENV), "code"),
+        (({"role": "both"}, {"address": "10.0.0.1:6379"}, NO_ENV), "config"),
+        (({}, {"role": "both", "address": "10.0.0.1:6379"}, NO_ENV), "config"),
+        (({"role": "both"}, {}, {"RAY_ADDRESS": "10.0.0.1:6379"}), "env"),
+    ],
+)
+def test_role_both_with_an_address_fails_the_check(
+    layers: tuple[dict[str, Any], dict[str, Any], dict[str, str]], source: str
+) -> None:
+    """Role `both` runs a local Ray, so an address would be ignored; the run fails instead."""
+    with pytest.raises(RunnerSettingsError) as caught:
+        check_role_address(merge_settings(*layers))
+    assert (caught.value.field, caught.value.value, caught.value.source) == ("address", "10.0.0.1:6379", source)
+    assert "both" in str(caught.value)
+
+
+# Options of a runner that InitNornir builds from the configuration
+
+
+def _load_runner(options: dict[str, Any]) -> Any:
+    from nornir.core.configuration import Config
+    from nornir.init_nornir import load_runner
+
+    return load_runner(Config.from_dict(runner={"plugin": "ray", "options": options}))
+
+
+def test_invalid_option_from_the_configuration_names_the_configuration() -> None:
+    """Story 4: `InitNornir` passes `runner.options` to the runner; the error names `config`, not `code`."""
+    with pytest.raises(RunnerSettingsError) as caught:
+        _load_runner({"workers_per_node": 0})
+    assert (caught.value.field, caught.value.source) == ("workers_per_node", "config")
+
+
+def test_unknown_option_from_the_configuration_names_the_configuration() -> None:
+    with pytest.raises(RunnerSettingsError) as caught:
+        _load_runner({"colour": "blue"})
+    assert (caught.value.field, caught.value.source) == ("colour", "config")
+
+
+def test_invalid_option_in_code_still_names_the_code() -> None:
+    from nornir_ray import RayRunner
+
+    with pytest.raises(RunnerSettingsError) as caught:
+        RayRunner(workers_per_node=0)
+    assert (caught.value.field, caught.value.source) == ("workers_per_node", "code")

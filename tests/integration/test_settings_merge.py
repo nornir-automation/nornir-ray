@@ -134,3 +134,21 @@ def test_ray_initialized_with_another_address_is_a_settings_error(
     assert session_address in str(caught.value)
     assert counter.calls() == {}
     assert ray.is_initialized()
+
+
+def test_options_of_a_runner_built_from_the_configuration_come_from_the_configuration(
+    session_address: str,
+) -> None:
+    """When `InitNornir` builds the runner from `runner.options`, the settings name `config` as their source."""
+    from nornir.core.configuration import Config
+    from nornir.init_nornir import load_runner
+
+    config = _runner_config(workers_per_node=1)
+    runner = load_runner(Config.from_dict(**config))
+    assert isinstance(runner, RayRunner)
+    try:
+        _run(runner, config)
+        assert runner.settings is not None
+        assert runner.settings.sources["workers_per_node"] == "config"
+    finally:
+        runner.close()

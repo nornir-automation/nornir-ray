@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import functools
 import hashlib
+import inspect
 from collections.abc import Callable
 from typing import Any, Protocol
 
@@ -47,6 +48,27 @@ def host_fingerprint(host: Host) -> str:
     the old sessions (data-model.md `HostSlot.fingerprint`).
     """
     return hashlib.blake2b(cloudpickle.dumps(detach_host(host))).hexdigest()
+
+
+def built_from_configuration() -> bool:
+    """Return whether Nornir is building the runner from `runner.options` of its configuration.
+
+    Call it from `RayRunner.__init__` only. `InitNornir` builds the runner in
+    `nornir.init_nornir.load_runner`, as `runner_plugin(**config.runner.options)`, so the
+    options then come from the configuration, not from code. Nornir 3.7 passes no sign of
+    this to the runner, so the caller of `__init__` is checked by its function and module name.
+    """
+    frame = inspect.currentframe()
+    try:
+        init = frame.f_back if frame is not None else None
+        caller = init.f_back if init is not None else None
+        return (
+            caller is not None
+            and caller.f_code.co_name == "load_runner"
+            and caller.f_globals.get("__name__") == "nornir.init_nornir"
+        )
+    finally:
+        del frame
 
 
 # Serialization checks (research R11)
