@@ -21,7 +21,7 @@ Nornir code.
 ### `detach_host(host)`
 
 Each call to a worker carries a copy of the host without its sessions (research R5 of
-`specs/001-runner-core`). The copy is made with `copy.copy(host)`, which shares the
+`dev/specs/001-runner-core`). The copy is made with `copy.copy(host)`, which shares the
 inventory data, then the public `connections` dict and the three private session caches
 below are replaced with empty dicts. Without this, the copy would share the driver's open
 sessions, which cannot be pickled, and a session opened on the copy would also appear on
@@ -49,7 +49,7 @@ for Nornir to tell a runner where its options come from would replace it.
 ### `RemoteTask`
 
 `RemoteTask` is the task that Nornir's `ThreadedRunner` runs on the driver in place of
-the user's task (research R1 and R2 of `specs/001-runner-core`). It subclasses Nornir's
+the user's task (research R1 and R2 of `dev/specs/001-runner-core`). It subclasses Nornir's
 `Task` and overrides hook methods that Nornir calls on every task.
 
 | Private hook of `Task` | What Nornir uses it for | What `RemoteTask` does with it |
@@ -64,7 +64,7 @@ the user's task (research R1 and R2 of `specs/001-runner-core`). It subclasses N
 `inner._resolve_call` or `inner._aresolve_call`, it holds the task selected for the host's
 platform in `task` and the built input in `params["params"]`. `RemoteTask` then sends the
 worker the Operation by name instead of the task function (research R2 of
-`specs/001-runner-core`), so it must know that `inner` is an Operation and read which
+`dev/specs/001-runner-core`), so it must know that `inner` is an Operation and read which
 Operation and connection it runs.
 
 | Private name | What Nornir uses it for | Why the adapter uses it |
@@ -106,7 +106,7 @@ workers. Only tasks registered through the `nornir.plugins.operations` and
 ## Private Ray code
 
 The prototype also uses two private Ray parameters, `ray.init(_node_ip_address=...)` and
-`actor._actor_id`. The runner of `specs/001-runner-core` needs neither (checked on
+`actor._actor_id`. The runner of `dev/specs/001-runner-core` needs neither (checked on
 2026-11-29):
 
 - `ray.init` is called with `address` only (`address="local"` in role `both`), as research

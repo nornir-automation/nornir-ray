@@ -3,7 +3,7 @@
 ## Source
 
 - The inline request passed to the `opsmill-prep` workflow (feature description for `001-runner-core`).
-- [`dev/adr/0001-first-release-scope-and-runner-design.md`](../../dev/adr/0001-first-release-scope-and-runner-design.md), which the request names as its source of decisions.
+- [`dev/adr/0001-first-release-scope-and-runner-design.md`](../../adr/0001-first-release-scope-and-runner-design.md), which the request names as its source of decisions.
 - Compared against [`spec.md`](spec.md). Deliberate changes made after the request are recorded in [`critiques/critique-20261129T182555Z.md`](critiques/critique-20261129T182555Z.md).
 
 ## Verdict

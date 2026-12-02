@@ -7,11 +7,11 @@ was decided here; entries marked **Confirm** are the ones a reviewer should chec
 Sources:
 
 - Feature specification: [spec.md](spec.md)
-- Constitution: [.specify/memory/constitution.md](../../.specify/memory/constitution.md)
-- First-release decisions: [dev/adr/0001-first-release-scope-and-runner-design.md](../../dev/adr/0001-first-release-scope-and-runner-design.md)
-- Prototype summary: [dev/knowledge/prototype.md](../../dev/knowledge/prototype.md), code on
+- Constitution: [.specify/memory/constitution.md](../../../.specify/memory/constitution.md)
+- First-release decisions: [dev/adr/0001-first-release-scope-and-runner-design.md](../../adr/0001-first-release-scope-and-runner-design.md)
+- Prototype summary: [dev/knowledge/prototype.md](../../knowledge/prototype.md), code on
   branch `dga/feat-ray-runner-j1988` of `nornir-sandbox`
-- Private Nornir uses: [dev/knowledge/nornir-private-api.md](../../dev/knowledge/nornir-private-api.md)
+- Private Nornir uses: [dev/knowledge/nornir-private-api.md](../../knowledge/nornir-private-api.md)
 - Nornir 3.7.0b1 source as installed: `nornir/core/plugins/runners.py`, `nornir/core/run.py`,
   `nornir/core/task.py`, `nornir/core/operations.py`, `nornir/plugins/runners/__init__.py`
 - Ray 2.60.1 source as installed: `ray/_private/worker.py` (`ray.wait` accepts

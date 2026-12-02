@@ -4,7 +4,7 @@
 
 **Created**: 2026-11-28
 
-**Status**: Draft
+**Status**: Extracted
 
 **Input**: User description: "001-runner-core: RayRunner, a Nornir 3.7 runner plugin (registered as runner `ray`) that runs Nornir tasks on Ray." Full description and decisions: `dev/adr/0001-first-release-scope-and-runner-design.md`.
 

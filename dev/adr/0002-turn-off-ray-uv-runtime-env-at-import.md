@@ -13,12 +13,12 @@ the session folder of each Ray it starts, and builds a separate uv environment f
 The variable `RAY_ENABLE_UV_RUN_RUNTIME_ENV=0` turns this off, so workers use the driver's
 environment.
 
-Research R9 of `specs/001-runner-core/research.md` decided that the runner sets this variable
+Research R9 of `dev/specs/001-runner-core/research.md` decided that the runner sets this variable
 just before `ray.init`, "so importing the package changes nothing". The review of
 `001-runner-core` found that this has no effect: Ray reads the variable once, when `ray` is
 first imported, and `nornir_ray` imports Ray before any run. In the test suite, the same
 mistake made each test Ray session copy the project's `.venv` (about 300 MB each), which filled
-the `/tmp` disk quota (`specs/001-runner-core/opsmill-implement-report.md`, "Review findings").
+the `/tmp` disk quota (`dev/specs/001-runner-core/opsmill-implement-report.md`, "Review findings").
 
 ## Decision drivers
 

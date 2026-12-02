@@ -46,4 +46,28 @@ Summaries are taken from each module's docstring.
 - The package sets `RAY_ENABLE_UV_RUN_RUNTIME_ENV=0` on import, so that under `uv run`
   Ray workers use the driver's environment instead of each building a copy of it.
 
-Whether each of these decisions carries over to this repository is not decided yet.
+## What carried over
+
+<!-- Extracted from dev/specs/001-runner-core on 2026-12-02 -->
+
+Feature `001-runner-core` decided, module by module, what to keep from the prototype
+(research R18 of [`dev/specs/001-runner-core`](../specs/001-runner-core/research.md)):
+
+| Prototype module | Decision |
+|------------------|----------|
+| `wire.py` | Event and exception-payload design reused. `detach_host` moved to the adapter module. Call identity, Operation calls, subtask events and the host fingerprint added |
+| `errors.py` | Idea reused. `HostActorDiedError` renamed `WorkerDiedError`, since a worker serves many hosts; more errors added |
+| `worker.py` | Rewritten: one actor serves many hosts (ADR 0005). Its `_ProgressCollector` and the worker-local `RunContext` approach reused |
+| `cluster.py` | Rewritten: a pool of workers per node instead of one actor per host |
+| `runner.py` | Rewritten on the same proxy approach (ADR 0003) |
+| `placement.py` | Not carried over. Site placement and balancing are features 002 and later; rendezvous hashing is reimplemented in `assignment.py` |
+
+For the decisions listed in the design brief:
+
+- Cancellation keeps the worker and its sessions: carried over.
+- A sync host past its deadline no longer kills its actor. Its call is abandoned, and a worker
+  with too many abandoned calls is replaced between runs (see
+  [cancellation-and-deadlines.md](cancellation-and-deadlines.md)).
+- No restarts and no retries: carried over.
+- One class implements the sync and async runner contracts: carried over.
+- `RAY_ENABLE_UV_RUN_RUNTIME_ENV=0` is set when the package is imported: carried over (ADR 0002).
