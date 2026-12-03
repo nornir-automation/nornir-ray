@@ -14,7 +14,7 @@ import asyncio
 import os
 import threading
 import time
-from collections.abc import AsyncIterator, Collection, Generator
+from collections.abc import AsyncIterator, Callable, Collection, Generator
 from pathlib import Path
 from typing import Any
 
@@ -283,6 +283,38 @@ async def anested_subtasks(task: Task) -> Result:
     """Async `nested_subtasks`."""
     await task.arun(awith_subtasks, name="inner")
     return Result(host=task.host, result="outer")
+
+
+# Wait for a test to open a gate, then run another task.
+
+
+def _wait_for_gate(gate: str, timeout: float) -> None:
+    path = Path(gate)
+    deadline = time.monotonic() + timeout
+    while not path.exists():
+        if time.monotonic() >= deadline:
+            msg = f"gate {gate} was not opened within {timeout} seconds"
+            raise TimeoutError(msg)
+        time.sleep(0.01)
+
+
+def gated(task: Task, gate: str, inner: Callable[..., Any], timeout: float = 30.0, **params: Any) -> Any:
+    """Wait until the file `gate` exists, then return `inner(task, **params)`.
+
+    A test that calls `RunHandle.events()` after `submit` creates the file once it has
+    subscribed, so no host produces an event before the subscription. Use `gated_generator`
+    when `inner` is a generator function.
+    """
+    _wait_for_gate(gate, timeout)
+    return inner(task, **params)
+
+
+def gated_generator(
+    task: Task, gate: str, inner: Callable[..., Generator[Any, None, Any]], timeout: float = 30.0, **params: Any
+) -> Generator[Any, None, Any]:
+    """`gated` for a generator function `inner`: yield its partial results, then return its value."""
+    _wait_for_gate(gate, timeout)
+    return (yield from inner(task, **params))
 
 
 # Cancellation and deadlines.
