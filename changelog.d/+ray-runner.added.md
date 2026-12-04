@@ -1,0 +1,1 @@
+Add the Nornir runner `ray`, which runs Nornir sync tasks, async tasks and Operations on a Ray cluster. Each node runs a pool of workers, and each host's device sessions stay open between runs. The roles `both`, `server` and `worker` select where workers run, and each host's result carries a `ray` attribute that names the node, the site and the worker that ran it.
