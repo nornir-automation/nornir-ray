@@ -36,7 +36,10 @@ the lower bound in `pyproject.toml`) and `latest` (the newest `<3`), with `fail-
 
 Later steps use `uv run --no-sync`, so they keep the Ray version chosen for the cell.
 
-A pull request merges only when both jobs pass. Run the same checks locally before pushing:
+Job `docs` runs `npm ci` and `npm run build` in `docs/`. The build fails when a page links to a
+page or a heading that does not exist.
+
+A pull request merges only when every job passes. Run the same checks locally before pushing:
 
 ```bash
 uv run ruff check && uv run ruff format --check

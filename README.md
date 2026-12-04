@@ -10,6 +10,18 @@ pool does not change, so the device sessions that a task opens stay open between
 This project is in early development. It targets Nornir `3.7.0b1`, which adds the runner
 capabilities this plugin depends on.
 
+## Documentation
+
+The user documentation is a Docusaurus site in `docs/`. It explains how the runner works, how
+to deploy it on one machine or on a cluster, and how its internal components work. To read it
+locally:
+
+```bash
+cd docs
+npm ci
+npm start
+```
+
 ## Installation
 
 Install the package from a checkout of this repository:

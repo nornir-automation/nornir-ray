@@ -54,6 +54,28 @@ jobs:
       - name: Tests
         run: uv run --no-sync pytest
 
+  docs:
+    name: docs
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: docs
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: docs/.nvmrc
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+
+      - name: Install the dependencies
+        run: npm ci
+
+      # The build fails when a page links to a page or a heading that does not exist.
+      - name: Build the documentation site
+        run: npm run build
+
   changelog:
     name: changelog
     if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'skip-changelog')

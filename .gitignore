@@ -17,6 +17,11 @@ coverage.xml
 # Ray
 /tmp/ray/
 
+# Documentation site
+docs/node_modules/
+docs/build/
+docs/.docusaurus/
+
 # Editors and OS
 .idea/
 .vscode/
