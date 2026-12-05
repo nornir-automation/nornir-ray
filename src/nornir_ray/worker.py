@@ -35,8 +35,9 @@ import itertools
 import logging
 import threading
 import traceback
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
@@ -402,9 +403,8 @@ class TaskWorker:
         active = ActiveCall(call.call_id, call.host.name, asyncio.get_running_loop(), call.asynchronous)
         self._calls[call.call_id] = active
         try:
-            async with self._admission:
-                slot = self._slot(call)
-                async with slot.lock:
+            async with self._admission, self._held_slot(call) as slot:
+                try:
                     if active.abandoned:
                         return
                     await self._refresh(slot, call)
@@ -423,6 +423,10 @@ class TaskWorker:
                             # The driver applies the data; its next call says so in `replaces`.
                             slot.fingerprint, slot.replaced = None, call.fingerprint
                         yield event
+                finally:
+                    if active.counted:
+                        # Before the slot's lock is released: a call that waits for it then takes a new slot.
+                        self._drop_slot(active.host, slot)
         finally:
             self._calls.pop(call.call_id, None)
 
@@ -451,10 +455,8 @@ class TaskWorker:
             return
         with self._abandoned_lock:
             self._abandoned_running += 1
-        slot = active.slot
-        with self._hosts_lock:
-            if slot is not None and self._hosts.get(active.host) is slot:
-                del self._hosts[active.host]
+        if active.slot is not None:
+            self._drop_slot(active.host, active.slot)
         logger.info("Host %r: call %s abandoned after its deadline; its slot is dropped", active.host, call_id)
 
     def _abandoned_call_returned(self, host: Host, loop: asyncio.AbstractEventLoop) -> None:
@@ -471,6 +473,28 @@ class TaskWorker:
                 slot = HostSlot(host=call.host, fingerprint=call.fingerprint)
                 self._hosts[call.host.name] = slot
             return slot
+
+    def _drop_slot(self, name: str, slot: HostSlot) -> None:
+        """Remove `slot` when it is still the slot of the host `name`, so the host's next call opens new sessions."""
+        with self._hosts_lock:
+            if self._hosts.get(name) is slot:
+                del self._hosts[name]
+
+    @asynccontextmanager
+    async def _held_slot(self, call: TaskCall) -> AsyncGenerator[HostSlot, None]:
+        """Hold the lock of the host's slot for the call.
+
+        A call can wait for the lock while the host's earlier call is abandoned. The slot it waited
+        for is then dropped, with sessions that the abandoned call still uses: the call takes a new slot.
+        """
+        while True:
+            slot = self._slot(call)
+            async with slot.lock:
+                with self._hosts_lock:
+                    current = self._hosts.get(call.host.name) is slot
+                if current:
+                    yield slot
+                    return
 
     async def _refresh(self, slot: HostSlot, call: TaskCall) -> None:
         """Keep the slot's host, and its open sessions, when the call's inventory data is unchanged.

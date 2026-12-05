@@ -23,12 +23,20 @@ uv run ruff check && uv run ruff format --check
 uv run ty check                            # type checking on src/ and tests/
 ```
 
+The documentation site, from `docs/`:
+
+```bash
+npm ci && npm run build                    # build the site; fails on a broken link
+npm start                                  # serve the site locally
+```
+
 ## Repository layout
 
 | Path | Holds |
 |------|-------|
 | `src/nornir_ray/` | The library |
 | `tests/` | Pytest tests |
+| `docs/` | User documentation, a Docusaurus site; the pages are in `docs/docs/` |
 | `specs/` | Spec-kit feature directories (`spec.md`, `plan.md`, `tasks.md`) |
 | `.specify/` | Spec-kit engine, templates and the project constitution |
 | `.agents/skills/` | Skills for every agent; `.claude/skills` is a symlink to it |
@@ -64,3 +72,4 @@ Every spec and plan is checked against `.specify/memory/constitution.md`.
 - Python 3.10 and later. Ruff with a 120-character line length. Type checking with ty.
 - Write the failing test first, then the code.
 - Record decisions that outlive a feature as ADRs in `dev/adr/`.
+- When a change alters what a user observes, update the pages in `docs/docs/` and the README.

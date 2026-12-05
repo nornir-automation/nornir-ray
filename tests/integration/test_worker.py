@@ -243,3 +243,22 @@ def test_status_counts_active_calls(worker: Any, hosts: dict[str, Host]) -> None
     for ref in stream:
         ray.get(ref)
     assert ray.get(worker.status.remote()).active_calls == 0
+
+
+def test_call_that_waits_for_an_abandoned_call_opens_new_sessions(worker: Any, hosts: dict[str, Host]) -> None:
+    """The host's next call can reach the worker before `abandon`: it still opens new sessions."""
+    host = hosts["host0000"]
+    final(collect(worker, make_call(host, tasks.session_then_block)))
+    assert counter.opens() == {"host0000": 1}
+
+    blocked = make_call(host, tasks.session_then_block, block_hosts=["host0000"], seconds=3.0)
+    blocked_stream = worker.run.remote(blocked)
+    time.sleep(0.5)  # the blocked call's thread now runs the task
+    waiting_stream = worker.run.remote(make_call(host, tasks.session_then_block))
+    time.sleep(0.5)  # the next call now waits for the host's slot
+    ray.get(worker.abandon.remote(blocked.call_id))
+
+    assert [ray.get(ref) for ref in blocked_stream] == []
+    result = top(final([ray.get(ref) for ref in waiting_stream]))
+    assert result.result == "on time"
+    assert counter.opens() == {"host0000": 2}

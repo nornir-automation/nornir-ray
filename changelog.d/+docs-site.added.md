@@ -1,0 +1,1 @@
+Add the user documentation, a Docusaurus site in `docs/`. It explains how the runner works, how to deploy it on one machine or on a cluster, how its internal components work, and lists the runner options and the errors.
